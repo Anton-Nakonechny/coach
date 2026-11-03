@@ -1,6 +1,66 @@
 // API base URL - relative path so it works from any host
 const API_URL = '/api';
 
+// Sign-in (auth.js, loaded first). chat.html requires a session; index.html is the
+// open admin panel, where signing in is optional and only unlocks /api/admin/*.
+const auth = window.coachAuth || null;
+const authRequired = !!(auth && auth.required);
+
+/** Raised instead of sending anonymously when chat.html has no session left. */
+class SignInRequiredError extends Error {
+    constructor() {
+        super('Sign in to continue.');
+        this.name = 'SignInRequiredError';
+    }
+}
+
+// Whether a call carries the session. On chat.html every one does: sent anonymously
+// it would land in the legacy folder. On index.html only the admin routes do — a
+// token on /api/chat or /api/conversations switches them to the admin's own folder,
+// and the legacy chats this page exists to show would vanish.
+function sendsToken(path) {
+    return authRequired || path.startsWith('/admin/');
+}
+
+// Headers spread, never replaced: a FormData body must keep the browser's own
+// multipart Content-Type, so none is ever set here.
+function withBearer(init, token) {
+    return { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } };
+}
+
+/**
+ * fetch(`${API_URL}${path}`) plus the session. A 401 means the auth filter turned
+ * the token away before the route ran, so nothing was processed: the pair is
+ * refreshed — once, shared with every other request that failed at the same moment —
+ * and the request retried exactly once. A session that cannot be renewed shows the
+ * login screen and, on chat.html, throws SignInRequiredError rather than resolving,
+ * so no caller mistakes it for an answer and the outbox keeps the turn. A network
+ * failure, the refresh's included, still rejects with the TypeError the outbox
+ * already knows how to queue.
+ */
+async function apiFetch(path, init = {}) {
+    const url = `${API_URL}${path}`;
+    const token = auth && sendsToken(path) ? auth.getAccessToken() : null;
+    if (!token) {
+        if (authRequired) {
+            auth.showLogin();
+            throw new SignInRequiredError();
+        }
+        return fetch(url, init);
+    }
+    const response = await fetch(url, withBearer(init, token));
+    if (response.status !== 401) return response;
+    const fresh = await auth.refreshOnce(token);
+    if (fresh) {
+        const retry = await fetch(url, withBearer(init, fresh));
+        if (retry.status !== 401) return retry;
+        auth.clear();
+        if (authRequired) auth.showLogin();
+    }
+    if (authRequired) throw new SignInRequiredError();
+    return response;
+}
+
 // Matches the phone breakpoint in style.css where the rails become drawers
 const mobileQuery = window.matchMedia('(max-width: 768px)');
 
@@ -115,12 +175,38 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupEventListeners();
     setupDragAndDrop();
     applyPanelState();
+    // chat.html stays behind its login screen, calling nothing, until signed in.
+    if (auth) await auth.ready();
     await loadModels();
+    await loadOwnerFilter();
     await loadConversations();
     // A restored draft owns the screen; only a cold start gets the welcome message.
     if (!restoreDraft()) startNewChat();
     flushOutbox();
+    if (auth) watchSession();
 });
+
+// Registered once the page has booted, so only a later sign-in fires them: a
+// session that expired mid-chat (whose queued turns were waiting for exactly
+// this), or another account after a logout.
+function watchSession() {
+    auth.on('signin', async () => {
+        await loadOwnerFilter();
+        await loadConversations();
+        flushOutbox();
+    });
+    // An explicit logout only; an expired session keeps the pane, so a queued
+    // turn's bubble is still there for its answer after the next sign-in.
+    auth.on('signout', async () => {
+        if (!authRequired) {
+            await loadOwnerFilter();
+            await loadConversations();
+            return;
+        }
+        startNewChat();
+        conversationList.replaceChildren();
+    });
+}
 
 function setupEventListeners() {
     sendButton.addEventListener('click', sendMessage);
@@ -143,6 +229,10 @@ function setupEventListeners() {
     });
     effortSelect.addEventListener('change', () => { currentEffort = effortSelect.value; });
     clearAllButton.addEventListener('click', clearAllConversations);
+    document.getElementById('ownerFilter')?.addEventListener('change', e => {
+        ownerFilter = e.target.value;
+        loadConversations();
+    });
     attachButton.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
     document.querySelectorAll('input[name="coach"]').forEach(radio =>
@@ -217,8 +307,12 @@ function togglePanelCollapsed(key) {
 // scope: its pairs live in the server's WordSetStore, which is single-use and
 // expires after an hour, so a deferred /check could not be graded anyway.
 
-const DRAFT_KEY  = 'coach.draft';
-const OUTBOX_KEY = 'coach.outbox';
+// chat.html keeps a draft and outbox of its own: a turn queued there belongs to the
+// signed-in user, and replayed by index.html it would land, anonymously, in the
+// legacy folder — as a legacy turn replayed by chat.html would land in the user's.
+const STORAGE_SCOPE = authRequired ? 'coach.chat' : 'coach';
+const DRAFT_KEY  = `${STORAGE_SCOPE}.draft`;
+const OUTBOX_KEY = `${STORAGE_SCOPE}.outbox`;
 const MODELS_KEY = 'coach.models';
 const DRAFT_MAX_MESSAGES = 40;
 
@@ -272,7 +366,7 @@ function snapshotMessages() {
 
 function saveDraftNow() {
     clearTimeout(draftTimer);
-    if (!chatMessages) return;
+    if (!chatMessages || readOnlyView) return;
     const messages = snapshotMessages();
     // The same refusal clearDraft makes, against the other way the snapshot can
     // lose an undelivered turn: not a delete but an overwrite. resetToSetup empties
@@ -495,7 +589,7 @@ async function flushOutbox() {
             const controller = new AbortController();
             const abortTimer = setTimeout(() => controller.abort(), turnTimeoutMs());
             try {
-                const response = await fetch(`${API_URL}/chat`, {
+                const response = await apiFetch('/chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(item.body),
@@ -516,12 +610,24 @@ async function flushOutbox() {
                     // so this turn is done being sent — but its text is never
                     // silently destroyed, which is failQueued's whole job.
                     failQueued(item, new Error(data.message || 'A queued message was rejected'));
+                    // The same stale id sendMessage drops on a 404: the text is back in
+                    // the composer, and the next send must mint a chat of its own.
+                    const foreign = response.status === 404 && authRequired && item.body.conversationId;
+                    if (foreign && item.body.conversationId === currentConversationId) {
+                        currentConversationId = null;
+                        pendingChatKey = newChatKey();
+                        highlightActiveConversation();
+                    }
                 }
             } catch (e) {
                 if (delivered) {
                     console.warn('A replayed answer could not be rendered:', e);
                     continue;
                 }
+                // The session ended and the login screen is up. Not an outage and not
+                // a rejection: the turn stays queued, untouched, and the drain resumes
+                // from watchSession's sign-in handler.
+                if (e instanceof SignInRequiredError) break;
                 // An abort lands here too, and wants the same treatment a dropped
                 // connection gets: the turn stays queued, the drain stops, and the
                 // banner says so. Its clientTurnId is what stops the retry from
@@ -787,7 +893,7 @@ async function startCoachChat(body, errorLabel, openOpts, onFailure) {
     chatMessages.appendChild(loadingMessage);
 
     try {
-        const response = await fetch(`${API_URL}/chat`, {
+        const response = await apiFetch('/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
@@ -823,6 +929,7 @@ async function enterSpanishSetup() {
 
 // Clear the chat pane back to an in-panel setup screen — no conversation open.
 function resetToSetup() {
+    setReadOnly(null);
     currentConversationId = null;
     pendingChatKey = newChatKey();
     chatMessages.innerHTML = '';
@@ -843,7 +950,7 @@ function enterWordsSetup() {
 // the only way back to its data (noam.js's chooseTopicThenPractice and its graded
 // results). Such a caller loads the topics itself first, then passes them as `cached`.
 async function fetchTopics(endpoint) {
-    const resp = await fetch(`${API_URL}${endpoint}`);
+    const resp = await apiFetch(endpoint);
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.message || 'Failed to load topics');
     return data;
@@ -1215,7 +1322,7 @@ async function loadModels() {
     let data = null;
     let reached = false;
     try {
-        const response = await fetch(`${API_URL}/models`);
+        const response = await apiFetch('/models');
         // A response arriving is what proves the server is there, whatever it
         // says — the same evidence the send paths use. An error body is still an
         // answer, so it clears the banner even though it is unusable below.
@@ -1305,6 +1412,7 @@ function autoResize() {
 // ── Send ─────────────────────────────────────────────────────
 
 async function sendMessage() {
+    if (readOnlyView) return;
     const message = chatInput.value.trim();
     if (!message && pendingAttachments.length === 0) return;
     if (activeSetup === 'spanish' && !selectedTopic) {
@@ -1376,9 +1484,9 @@ async function sendMessage() {
             const form = new FormData();
             form.append('request', new Blob([payload], { type: 'application/json' }));
             attachmentsSnapshot.forEach(a => form.append('files', a.file, a.file.name));
-            response = await fetch(`${API_URL}/chat`, { method: 'POST', body: form, signal: controller.signal });
+            response = await apiFetch('/chat', { method: 'POST', body: form, signal: controller.signal });
         } else {
-            response = await fetch(`${API_URL}/chat`, {
+            response = await apiFetch('/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: payload,
@@ -1390,6 +1498,14 @@ async function sendMessage() {
         // (navigator.onLine stays true), so a response arriving is the only thing
         // that can clear a banner an earlier failed send put up.
         setServerReachable(true);
+        // Signed in, a conversation outside this account's own folder is a 404 — a
+        // stale id from a draft written by the open index.html, or from whoever
+        // used this browser before. It can never be continued here, so the id is
+        // dropped and the turn handed back in a fresh chat.
+        if (response.status === 404 && authRequired && body.conversationId) {
+            startNewChat();
+            throw new Error('That conversation belongs to another account, so a new chat was started.');
+        }
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
             throw new Error(err.message || 'Request failed');
@@ -1481,7 +1597,7 @@ async function translateWords(words) {
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
     try {
-        const resp = await fetch(`${API_URL}/spanish/words/translate`, {
+        const resp = await apiFetch('/spanish/words/translate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ words, model: currentModel, effort: currentEffort }),
@@ -1576,7 +1692,7 @@ async function checkWords(setId, rows, checkBtn) {
     rows.forEach(r => { r.querySelector('.word-answer').disabled = true; });
 
     try {
-        const resp = await fetch(`${API_URL}/spanish/words/check`, {
+        const resp = await apiFetch('/spanish/words/check', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ setId, answers, hintsUsed }),
@@ -1664,7 +1780,7 @@ async function practiceMissed(words) {
     chatMessages.appendChild(loadingMessage);
     chatMessages.scrollTop = chatMessages.scrollHeight;
     try {
-        const resp = await fetch(`${API_URL}/chat`, {
+        const resp = await apiFetch('/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1758,11 +1874,12 @@ function legacyCopy(text) {
     return copied;
 }
 
-function buildCopyButton(content) {
+// Also used by auth.js for the sign-in code, hence the label.
+function buildCopyButton(content, label = 'Copy message') {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'icon-button copy-button';
-    btn.setAttribute('aria-label', 'Copy message');
+    btn.setAttribute('aria-label', label);
     btn.innerHTML = COPY_SVG;
 
     // Re-armed, never stacked: without clearing the pending one, a second click inside
@@ -1774,7 +1891,7 @@ function buildCopyButton(content) {
         clearTimeout(reset);
         reset = setTimeout(() => {
             btn.innerHTML = COPY_SVG;
-            btn.setAttribute('aria-label', 'Copy message');
+            btn.setAttribute('aria-label', label);
         }, 1200);
     };
     const copied = () => flash(CHECK_SVG, 'Copied');
@@ -2040,6 +2157,7 @@ function buildJavaControls() {
 
 function startNewChat() {
     resetSetupState();
+    setReadOnly(null);
     currentConversationId = null;
     // Turns queued from here belong to this chat, not to the unminted one the
     // user just walked away from — even though both carry conversationId: null.
@@ -2092,12 +2210,115 @@ function javaLogoIcon() {
               d="M8 2c-.6.8-.6 1.4 0 2.2M12 2c-.6.8-.6 1.4 0 2.2"></path>`);
 }
 
+// ── Admin view (index.html) ───────────────────────────────────
+// The sidebar filter reads other users' chats through /api/admin/*; the default,
+// Legacy, is the unowned list this page has always shown, anonymously. Another
+// user's chat opens read-only — writing into it is the future impersonation phase —
+// and never sets currentConversationId: a send from here goes out anonymously,
+// and the legacy scope would quietly mint a legacy file under that same id.
+
+let ownerFilter = 'legacy';   // 'legacy' | 'all' | a userId
+let readOnlyView = null;      // { ownerId, ownerEmail, conversationId } while one is on screen
+
+async function loadOwnerFilter() {
+    const select = document.getElementById('ownerFilter');
+    const note = document.getElementById('ownerFilterNote');
+    if (!select || authRequired) return;
+    let users = null;
+    try {
+        const response = await apiFetch('/admin/users');
+        if (response.ok) users = await response.json();
+        else if (response.status === 401) note.textContent = 'Admin sign-in required';
+        else if (response.status === 403) note.textContent = 'Admin role required';
+        else note.textContent = 'Admin view unavailable';
+    } catch (e) {
+        console.warn('Could not load the admin user list:', e);
+        note.textContent = 'Admin view unavailable';
+    }
+    select.hidden = !users;
+    note.hidden = !!users;
+    if (!users) {
+        ownerFilter = 'legacy';
+        select.replaceChildren();
+        return;
+    }
+    const option = (value, label) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = label;
+        return opt;
+    };
+    select.replaceChildren(
+        option('all', 'All'),
+        option('legacy', 'Legacy'),
+        ...users.map(u => option(u.userId, u.email || u.userId)));
+    if (![...select.options].some(o => o.value === ownerFilter)) ownerFilter = 'legacy';
+    select.value = ownerFilter;
+}
+
+async function fetchConversationItems() {
+    if (ownerFilter === 'legacy') {
+        const response = await apiFetch('/conversations');
+        return response.json();
+    }
+    const query = ownerFilter === 'all' ? '' : `?userId=${encodeURIComponent(ownerFilter)}`;
+    const response = await apiFetch(`/admin/conversations${query}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Failed to load conversations');
+    return data;
+}
+
+// Read-only: the composer, its attachments and the glyphs that would post are
+// all out of reach, and a banner says whose chat this is. null puts them back.
+function setReadOnly(view) {
+    readOnlyView = view;
+    const banner = document.getElementById('readOnlyBanner');
+    if (banner) {
+        banner.textContent = view ? `Read-only: ${view.ownerEmail || view.ownerId}` : '';
+        banner.hidden = !view;
+    }
+    document.querySelector('.chat-input-container').hidden = !!view;
+    // 文 may already be disabled by noam.js (noam unreachable), so the glyphs get
+    // back exactly the state they had, not a blanket enable.
+    spanishModeToggle.querySelectorAll('.mode-btn').forEach(b => {
+        if (view && !('readOnlyWas' in b.dataset)) {
+            b.dataset.readOnlyWas = String(b.disabled);
+            b.disabled = true;
+        } else if (!view && 'readOnlyWas' in b.dataset) {
+            b.disabled = b.dataset.readOnlyWas === 'true';
+            delete b.dataset.readOnlyWas;
+        }
+    });
+}
+
+async function openOwnedConversation(item) {
+    try {
+        const response = await apiFetch(`/admin/users/${item.ownerId}/conversations/${item.conversationId}`);
+        if (!response.ok) throw new Error('Failed to load conversation');
+        const messages = await response.json();
+        resetSetupState();
+        currentConversationId = null;
+        pendingChatKey = newChatKey();
+        // Before the bubbles go in, so none of them is snapshotted as this page's draft.
+        setReadOnly({ ownerId: item.ownerId, ownerEmail: item.ownerEmail, conversationId: item.conversationId });
+        chatMessages.innerHTML = '';
+        messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question));
+        setCoachRadio(item.coachType || 'none');
+        setSpanishMode('language');
+        highlightActiveConversation();
+        coachNote.textContent = '';
+    } catch (e) {
+        console.error(e);
+        coachNote.textContent = 'Failed to load conversation — refresh or click it in the sidebar.';
+    }
+}
+
 async function loadConversations() {
     try {
-        const response = await fetch(`${API_URL}/conversations`);
-        const items = await response.json();
+        const items = await fetchConversationItems();
         conversationList.innerHTML = '';
-        clearAllButton.hidden = !items.length;
+        // Clear-all archives this page's own (legacy) folder, so it is offered only there.
+        clearAllButton.hidden = !items.length || ownerFilter !== 'legacy';
         if (!items.length) {
             conversationList.innerHTML = '<span class="muted">No conversations yet</span>';
             return;
@@ -2134,8 +2355,15 @@ async function loadConversations() {
             }
             btn.title = btn.textContent;
             btn.dataset.id = item.conversationId;
+            if (item.ownerId && ownerFilter === 'all') {
+                const owner = document.createElement('span');
+                owner.className = 'conversation-owner';
+                owner.textContent = item.ownerEmail || item.ownerId;
+                btn.appendChild(owner);
+            }
             btn.addEventListener('click', () => {
-                openConversation(item.conversationId);
+                if (item.ownerId) openOwnedConversation(item);
+                else openConversation(item.conversationId);
                 closeDrawers();
             });
 
@@ -2150,7 +2378,7 @@ async function loadConversations() {
                     <path d="M10 11v6"></path><path d="M14 11v6"></path>
                     <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
                 </svg>`;
-            del.addEventListener('click', () => deleteConversation(item.conversationId));
+            del.addEventListener('click', () => deleteConversation(item.conversationId, item.ownerId));
 
             row.appendChild(del);
             row.appendChild(btn);
@@ -2162,11 +2390,15 @@ async function loadConversations() {
     }
 }
 
-async function deleteConversation(conversationId) {
+async function deleteConversation(conversationId, ownerId) {
+    const path = ownerId
+        ? `/admin/users/${ownerId}/conversations/${conversationId}`
+        : `/conversations/${conversationId}`;
     try {
-        const response = await fetch(`${API_URL}/conversations/${conversationId}`, { method: 'DELETE' });
+        const response = await apiFetch(path, { method: 'DELETE' });
         if (!response.ok) throw new Error('Failed to delete conversation');
-        if (conversationId === currentConversationId) startNewChat();
+        if (conversationId === currentConversationId || conversationId === readOnlyView?.conversationId)
+            startNewChat();
         await loadConversations();
     } catch (e) {
         console.error(e);
@@ -2176,7 +2408,7 @@ async function deleteConversation(conversationId) {
 async function clearAllConversations() {
     if (!confirm('Clear all conversation history? Archived copies are kept on the server.')) return;
     try {
-        const response = await fetch(`${API_URL}/conversations`, { method: 'DELETE' });
+        const response = await apiFetch('/conversations', { method: 'DELETE' });
         if (!response.ok) throw new Error('Failed to clear history');
         startNewChat();
         await loadConversations();
@@ -2187,9 +2419,10 @@ async function clearAllConversations() {
 
 async function openConversation(conversationId, opts) {
     try {
-        const response = await fetch(`${API_URL}/conversations/${conversationId}`);
+        const response = await apiFetch(`/conversations/${conversationId}`);
         if (!response.ok) throw new Error('Failed to load conversation');
         const messages = await response.json();
+        setReadOnly(null);
         currentConversationId = conversationId;
         chatMessages.innerHTML = '';
         messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question));
@@ -2217,5 +2450,5 @@ async function openConversation(conversationId, opts) {
 }
 
 function highlightActiveConversation() {
-    setActive('.conversation-item', 'id', currentConversationId);
+    setActive('.conversation-item', 'id', currentConversationId || readOnlyView?.conversationId);
 }

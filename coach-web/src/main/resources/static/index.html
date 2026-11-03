@@ -8,7 +8,7 @@
     <meta http-equiv="Expires" content="0">
     <title>Claude Chat</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="stylesheet" href="style.css?v=14">
+    <link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
     <div class="container">
@@ -41,6 +41,9 @@
                     </button>
                 </div>
 
+                <!-- Signed-in account (auth.js renders it) -->
+                <div id="authBar" class="sidebar-section auth-bar" hidden></div>
+
                 <!-- Model selection -->
                 <div class="sidebar-section">
                     <div class="sidebar-label">Model</div>
@@ -69,6 +72,9 @@
                         </button>
                         <span>History</span>
                     </div>
+                    <!-- Admin view: whose chats to list (filled from /api/admin/users) -->
+                    <select id="ownerFilter" class="effort-select owner-filter" aria-label="Show conversations of" hidden></select>
+                    <p id="ownerFilterNote" class="muted owner-filter-note" hidden></p>
                     <div class="conversation-list" id="conversationList"></div>
                 </div>
             </aside>
@@ -77,6 +83,7 @@
             <main class="chat-main">
                 <div class="chat-container">
                     <div id="chatMessages" class="chat-messages"></div>
+                    <div id="readOnlyBanner" class="read-only-banner" role="status" hidden></div>
                     <div id="offlineBanner" class="offline-banner" role="status" aria-live="polite" hidden></div>
                     <div class="chat-input-container">
                         <input type="file" id="fileInput" multiple accept="image/*,.pdf,.txt,.md,.csv,.json,.xml,.zip" hidden>
@@ -156,7 +163,8 @@
     </div>
 
     <script src="marked.min.js?v=1"></script>
-    <script src="script.js?v=35"></script>
+    <script src="auth.js?v=1"></script>
+    <script src="script.js?v=36"></script>
     <script src="noam.js?v=15"></script>
 </body>
 </html>

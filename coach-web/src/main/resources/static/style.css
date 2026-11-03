@@ -1111,3 +1111,82 @@ header { display: none; }
     opacity: 0.85;
 }
 .message.user.pending .copy-button { display: none; }
+
+/* ── Sign-in (auth.js) ──────────────────────────────────────── */
+
+.auth-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    z-index: 300;
+}
+.auth-overlay[hidden] { display: none; }
+/* chat.html: nothing behind the login screen is usable, so nothing shows through. */
+.auth-overlay.auth-gate { background: var(--background); }
+.auth-card {
+    width: min(100%, 400px);
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    padding: 1.5rem;
+    background: var(--surface);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+.auth-card-header { display: flex; align-items: center; justify-content: space-between; }
+.auth-card-header h2 { font-size: 1.1rem; font-weight: 600; }
+.auth-close { font-size: 1.2rem; line-height: 1; }
+.auth-text { font-size: 0.875rem; color: var(--text-secondary); }
+.auth-text a { color: var(--primary-color); word-break: break-all; }
+.auth-status { font-size: 0.8rem; color: var(--text-secondary); font-style: italic; }
+.auth-error { font-size: 0.85rem; color: #ef4444; }
+.auth-code-row { display: flex; align-items: center; justify-content: center; gap: 0.5rem; }
+.auth-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: 0.15em;
+    color: var(--text-primary);
+}
+.auth-code-row .copy-button { margin-top: 0; }
+.auth-primary {
+    padding: 0.7rem 1rem;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #fff;
+    background: var(--primary-color);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+}
+.auth-primary:hover { background: var(--primary-hover); }
+
+/* Sidebar row: signed-in email + Logout, or index.html's Admin sign-in. */
+.auth-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.8rem; }
+.auth-bar[hidden] { display: none; }
+.auth-email { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.auth-link { background: none; border: none; color: var(--primary-color); font-size: 0.8rem; cursor: pointer; padding: 0; flex-shrink: 0; }
+.auth-link:hover { text-decoration: underline; }
+
+/* ── Admin view (index.html) ────────────────────────────────── */
+
+.owner-filter { margin-bottom: 0.6rem; }
+.owner-filter-note { margin-bottom: 0.6rem; }
+.owner-filter-note[hidden] { display: none; }
+.conversation-owner { display: block; font-size: 0.7rem; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
+.chat-input-container[hidden] { display: none; }
+.read-only-banner {
+    flex-shrink: 0;
+    margin: 0 0.5rem 0.4rem;
+    padding: 0.45rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+}
+.read-only-banner[hidden] { display: none; }
