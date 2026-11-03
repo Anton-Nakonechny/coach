@@ -1,12 +1,12 @@
 package com.coach.web;
 
+import com.auth.client.AuthenticatedUser;
 import com.coach.anthropic.AttachmentBlock;
 import com.coach.anthropic.ClaudeClient;
 import com.coach.attach.AttachmentService;
 import com.coach.coach.CoachMeta;
 import com.coach.coach.CoachService;
 import com.coach.coach.QuestionParser;
-import com.coach.coach.SentenceParser;
 import com.coach.coach.VerdictParser;
 import com.coach.coach.InvalidRequestException;
 import com.coach.model.CoachType;
@@ -14,14 +14,14 @@ import com.coach.model.ModelKey;
 import com.coach.model.ModelsConfig;
 import com.coach.noam.NoamGateway;
 import com.coach.noam.SpanishReviewReporter;
+import com.coach.store.ConversationFolder;
+import com.coach.store.ConversationScope;
 import com.coach.store.ConversationStore;
 import com.coach.web.dto.ChatRequest;
 import com.coach.web.dto.ChatResponse;
 import com.coach.web.dto.ConversationItem;
 import com.coach.web.dto.MessageItem;
 import com.coach.dto.QuizQuestion;
-import com.coach.web.dto.Role;
-import com.coach.dto.SentenceItem;
 import com.coach.dto.TopicSection;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
@@ -40,8 +40,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.BiFunction;
-import java.util.function.Function;
 
 /**
  * HTTP routes — Java port of the FastAPI routes in {@code app.py}.
@@ -49,6 +47,12 @@ import java.util.function.Function;
  * <p>Request flow for {@code /api/chat}: persist the user turn, call Claude,
  * persist the assistant turn, return the answer. The Anthropic API is stateless,
  * so every turn resends the full history rebuilt from disk.
+ *
+ * <p>Every conversation route works inside one {@link ConversationScope}: a signed-in
+ * caller ({@code Optional<AuthenticatedUser>} present, resolved by auth-client's Bearer
+ * filter) gets their own {@code users/<uuid>/} folder, an anonymous one the legacy root.
+ * In a user scope an unknown conversation id is a 404 even on {@code /api/chat}; the
+ * legacy scope keeps its old leniency (an unknown id just starts that file).
  */
 @RestController
 @RequestMapping("/api")
@@ -79,19 +83,36 @@ public class ChatController {
 
     /** Text-only chat turn (JSON body) — the original contract, unchanged. */
     @PostMapping(value = "/chat", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ChatResponse chat(@Valid @RequestBody ChatRequest request) {
-        return replayGuard.once(request.clientTurnId(), request.conversationId(), () -> handle(request, List.of()));
+    public ChatResponse chat(@Valid @RequestBody ChatRequest request, Optional<AuthenticatedUser> user) {
+        var scope = scopeOf(user);
+        return replayGuard.once(scope.key(), request.clientTurnId(), request.conversationId(),
+                () -> handle(request, List.of(), scope));
     }
 
     /** Chat turn with file attachments (multipart): a JSON {@code request} part + {@code files}. */
     @PostMapping(value = "/chat", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ChatResponse chatMultipart(@Valid @RequestPart("request") ChatRequest request,
-                                      @RequestPart(value = "files", required = false) MultipartFile[] files) {
+                                      @RequestPart(value = "files", required = false) MultipartFile[] files,
+                                      Optional<AuthenticatedUser> user) {
         List<MultipartFile> parts = files == null ? List.of() : List.of(files);
-        return replayGuard.once(request.clientTurnId(), request.conversationId(), () -> handle(request, parts));
+        var scope = scopeOf(user);
+        return replayGuard.once(scope.key(), request.clientTurnId(), request.conversationId(),
+                () -> handle(request, parts, scope));
     }
 
-    private ChatResponse handle(ChatRequest request, List<MultipartFile> files) {
+    /** The caller's scope; a signed-in caller's {@code user.json} snapshot is kept current on the way. */
+    private ConversationScope scopeOf(Optional<AuthenticatedUser> user) {
+        user.ifPresent(u -> store.recordUser(u.id(), u.email()));
+        return user.<ConversationScope>map(u -> new ConversationScope.User(u.id()))
+                .orElse(ConversationScope.LEGACY);
+    }
+
+    private ConversationFolder folderOf(Optional<AuthenticatedUser> user) {
+        return store.in(scopeOf(user));
+    }
+
+    private ChatResponse handle(ChatRequest request, List<MultipartFile> files, ConversationScope scope) {
+        var folder = store.in(scope);
         CoachType coach = request.coachType() != null ? request.coachType() : CoachType.NONE;
         String message = request.message();
 
@@ -129,6 +150,10 @@ public class ChatController {
         } else if (!StringUtils.hasText(message) && files.isEmpty()) {
             throw new InvalidRequestException("message must not be blank");
         }
+        // A signed-in user may only continue a conversation of their own folder.
+        if (scope instanceof ConversationScope.User && StringUtils.hasText(request.conversationId())
+                && !folder.exists(request.conversationId()))
+            throw new ConversationNotFoundException("Conversation not found");
 
         ModelKey model = request.model() != null ? request.model() : models.defaultModel();
         String effort = request.effort();
@@ -161,29 +186,29 @@ public class ChatController {
         // Process attachments before writing the sidecar so a rejected file leaves no orphan.
         List<AttachmentBlock> uploaded = attachments.process(files);
         if (newMeta != null)
-            store.saveCoachMeta(conversationId, newMeta);
+            folder.saveCoachMeta(conversationId, newMeta);
         // Reuse the just-built meta on a coach-start turn; continuing turns read it from disk.
-        var meta = newMeta == null ? store.coachMeta(conversationId) : Optional.of(newMeta);
+        var meta = newMeta == null ? folder.coachMeta(conversationId) : Optional.of(newMeta);
         boolean verdicts = meta.map(CoachMeta::coachType).filter(t -> t == CoachType.SPANISH).isPresent()
                 && noamGateway.isAvailable();
         String system = meta.map(m -> coachService.systemPrompt(m, verdicts)).orElse(null);
 
-        store.appendMessage(conversationId, "user", message, model.value(), effort, uploaded);
+        folder.appendMessage(conversationId, "user", message, model.value(), effort, uploaded);
         String answer;
         try {
-            answer = claudeClient.generate(model, store.apiMessages(conversationId), effort, system);
+            answer = claudeClient.generate(model, folder.apiMessages(conversationId), effort, system);
         } catch (RuntimeException e) {
-            store.rollbackLastUserTurn(conversationId);
+            folder.rollbackLastUserTurn(conversationId);
             throw e;
         }
         VerdictParser.Verdicts parsed = verdicts ? VerdictParser.parse(answer) : null;
         String finalAnswer = parsed != null ? parsed.strippedAnswer() : answer;
-        store.appendMessage(conversationId, "assistant", finalAnswer, model.value(), effort);
+        folder.appendMessage(conversationId, "assistant", finalAnswer, model.value(), effort);
         if (parsed != null) reviewReporter.report(parsed.items());
 
         var sentences = meta
                 .filter(m -> m.coachType() == CoachType.SPANISH)
-                .map(__ -> parseSentences(finalAnswer))
+                .map(__ -> ConversationHistory.parseSentences(finalAnswer))
                 .orElse(null);
         var question = meta
                 .filter(m -> m.coachType() == CoachType.CLAUDE_ARCHITECT)
@@ -222,52 +247,25 @@ public class ChatController {
     }
 
     @GetMapping("/conversations")
-    public List<ConversationItem> listConversations() {
-        return store.listConversations();
+    public List<ConversationItem> listConversations(Optional<AuthenticatedUser> user) {
+        return folderOf(user).listConversations();
     }
 
     @GetMapping("/conversations/{conversationId}")
-    public List<MessageItem> getConversation(@PathVariable String conversationId) {
-        List<MessageItem> messages = store.loadMessages(conversationId);
-        if (messages.isEmpty())
-            throw new ConversationNotFoundException("Conversation not found");
-        var coachType = store.coachMeta(conversationId)
-                .map(CoachMeta::coachType)
-                .orElse(CoachType.NONE);
-        if (coachType == CoachType.SPANISH)
-            return enrichAssistant(messages, this::parseSentences, MessageItem::withSentences);
-        if (coachType == CoachType.CLAUDE_ARCHITECT)
-            return enrichAssistant(messages, QuestionParser::parse, MessageItem::withQuestion);
-        return messages;
-    }
-
-    private <T> List<MessageItem> enrichAssistant(
-            List<MessageItem> messages,
-            Function<String, T> parse,
-            BiFunction<MessageItem, T, MessageItem> enrich) {
-        return messages.stream().map(m -> {
-            if (m.role() != Role.ASSISTANT) return m;
-            T v = parse.apply(m.content());
-            return v == null ? m : enrich.apply(m, v);
-        }).toList();
-    }
-
-    private List<SentenceItem> parseSentences(String text) {
-        var parsed = SentenceParser.parse(text);
-        return parsed.isEmpty() ? null : parsed;
+    public List<MessageItem> getConversation(@PathVariable String conversationId, Optional<AuthenticatedUser> user) {
+        return ConversationHistory.load(folderOf(user), conversationId);
     }
 
     @DeleteMapping("/conversations")
-    public Map<String, Object> deleteAllConversations() {
-        int count = store.archiveAllConversations();
+    public Map<String, Object> deleteAllConversations(Optional<AuthenticatedUser> user) {
+        int count = folderOf(user).archiveAllConversations();
         return Map.of("status", "archived", "count", count);
     }
 
     @DeleteMapping("/conversations/{conversationId}")
-    public Map<String, Object> deleteConversation(@PathVariable String conversationId) {
-        if (!store.archiveConversation(conversationId)) {
+    public Map<String, Object> deleteConversation(@PathVariable String conversationId, Optional<AuthenticatedUser> user) {
+        if (!folderOf(user).archiveConversation(conversationId))
             throw new ConversationNotFoundException("Conversation not found");
-        }
         return Map.of("status", "archived", "conversationId", conversationId);
     }
 }

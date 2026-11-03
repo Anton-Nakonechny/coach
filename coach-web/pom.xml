@@ -37,6 +37,12 @@
             <artifactId>anthropic-java</artifactId>
         </dependency>
 
+        <!-- Bearer filter + Optional<AuthenticatedUser> resolver + /api/auth/* proxy (version managed in the parent). -->
+        <dependency>
+            <groupId>com.auth</groupId>
+            <artifactId>auth-client</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

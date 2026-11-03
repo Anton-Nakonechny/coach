@@ -77,7 +77,10 @@ depends on it — the other coaches never touch noam.
 - **`coach-web`** — REST API + static UI (port 9999). `anthropic/`, `attach/`,
   `noam/` (`NoamGateway`, the only class here that talks to noam), `store/`,
   `web/` (controllers + request/response DTOs), `config/`
-  (`AnthropicClientConfig`, `ApiKeyStartupCheck`), main `CoachWebApplication`.
+  (`AnthropicClientConfig`, `ApiKeyStartupCheck`), main `CoachWebApplication`. Also the
+  only module depending on `com.auth:auth-client` (Google sign-in, from `~/agentic/auth`
+  via `mvn install`): its Bearer filter + `Optional<AuthenticatedUser>` resolver turn on
+  when `auth.client.base-url` is set.
 - **`coach-mcp`** — MCP server (port 9998). Just `mcp/` + main
   `CoachMcpApplication`; reuses `coach-core` and never touches the Anthropic
   gateways or persistence.
@@ -146,7 +149,12 @@ see the fix.
   lines); it fakes only the `DocFetchGateway` boundary — there are no Anthropic
   gateways in this module to mock.
 - **`store/ConversationStore`** — JSON-Lines persistence: one
-  `<conversations-dir>/<id>.jsonl` per conversation. Soft-delete archives one file
+  `<id>.jsonl` per conversation inside a `ConversationScope` folder — `Legacy` =
+  `<conversations-dir>/` (anonymous requests), `User(uuid)` = `<conversations-dir>/users/<uuid>/`
+  (Bearer-signed-in requests, plus a display-only `user.json`); `in(scope)` returns that
+  `ConversationFolder`, and in a user scope an unknown id is a 404 even on `/api/chat`.
+  `/api/admin/**` (`web/AdminConversationController`, gated by `coach.admin.anonymous-access`)
+  is the only cross-user view. Soft-delete archives one file
   to gzip or all of them to a single timestamped zip under `archive/`. A coach
   conversation also has a `<id>.meta.json` sidecar (coachType + promptFile),
   removed on archive/delete; the sidebar listing derives coach conversations'
@@ -197,7 +205,8 @@ see the fix.
   the same TypeError whether the request never left or the response did), so a turn may
   arrive twice; the optional `clientTurnId` on `ChatRequest` identifies it, and a repeat
   is served the first run's `ChatResponse` instead of appending the turn (or minting a
-  conversation) again. The key is `clientTurnId` **plus `conversationId`**, not the id
+  conversation) again. The key is the caller's scope (`legacy` / `user:<uuid>`, so two
+  users' identical ids never collide) plus `clientTurnId` **plus `conversationId`**, not the id
   alone: the client rewrites a queued turn's `conversationId` when its chat is minted
   elsewhere (`adoptMintedConversation`), and that rewrite means "this turn belongs
   there now" — replaying the first run's answer would repoint the open chat at the
@@ -226,9 +235,12 @@ see the fix.
 
 `coach-web/src/test/java/com/coach/ChatApiTest.java` is a black-box E2E suite
 (`@SpringBootTest(RANDOM_PORT)` + `TestRestTemplate`) running the whole owned stack
-for real, with JSONL persistence redirected to a JUnit temp dir. Four boundaries
+for real, with JSONL persistence redirected to a JUnit temp dir. Five boundaries
 are faked via `@MockitoBean` (`SdkAnthropicGateway`, `SdkFileUploadGateway`,
-`DocFetchGateway`, `NoamGateway`), driven with `doAnswer`/`doThrow` inline. Follow
+`DocFetchGateway`, `NoamGateway`, auth-client's `AuthClient`), driven with
+`doAnswer`/`doThrow`/`when` inline; the suite sets `auth.client.base-url` (never called)
+so the auth auto-config is on. `AdminLockedApiTest` repeats that setup in its own context
+with `coach.admin.anonymous-access=false`. Follow
 Red → Green → Refactor: write the failing test first, get sign-off, then implement.
 Most coverage lives in this E2E suite; prefer extending it over unit tests with
 heavy mocking. Exceptions are self-contained logic and boundary classes tested in

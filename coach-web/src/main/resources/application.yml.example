@@ -73,6 +73,10 @@ coach:
       - application/json
       - application/xml
       - application/zip
+  # /api/admin/** (cross-user conversation view). true: anyone may call it, no sign-in;
+  # false: needs a Bearer token whose user has the ADMIN role (401 anonymous, 403 non-admin).
+  admin:
+    anonymous-access: true
   # noam vocabulary platform (separate app). Reads happen browser-direct; writes go
   # through NoamGateway server-side, which is why user-id never leaves the server.
   # Set base-url to noam's LAN-reachable address (e.g. http://192.168.1.23:8080/api/v1)
@@ -82,3 +86,12 @@ coach:
     base-url: http://localhost:8080/api/v1
     profile-id: "00000000-0000-0000-0000-000000000002"
     user-id: "00000000-0000-0000-0000-000000000001"
+
+# Shared Google sign-in (auth-client, ~/agentic/auth). base-url turns the Bearer filter on;
+# requests without an Authorization header still pass through anonymously (legacy scope).
+# proxy.enabled exposes /api/auth/* on this origin, so the browser never needs CORS.
+auth:
+  client:
+    base-url: http://nakon.local:9997
+    proxy:
+      enabled: true

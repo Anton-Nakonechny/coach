@@ -44,7 +44,7 @@ class NoamGatewayTest {
         port = server.getAddress().getPort();
         server.start();
         var config = new AppConfig(null, 0, null, null, null, null, null,
-                new AppConfig.Noam("http://localhost:" + port, "profile-1", "user-1"));
+                new AppConfig.Noam("http://localhost:" + port, "profile-1", "user-1"), null);
         gateway = new NoamGateway(config, mapper);
     }
 
@@ -74,7 +74,7 @@ class NoamGatewayTest {
 
     private NoamGateway gatewayWith(String baseUrl, String userId) {
         var config = new AppConfig(null, 0, null, null, null, null, null,
-                new AppConfig.Noam(baseUrl, "profile-1", userId));
+                new AppConfig.Noam(baseUrl, "profile-1", userId), null);
         return new NoamGateway(config, mapper);
     }
 
@@ -149,7 +149,7 @@ class NoamGatewayTest {
     @Test
     void blankBaseUrlThrowsNoamUnavailableExceptionInsteadOfIllegalArgumentException() {
         var config = new AppConfig(null, 0, null, null, null, null, null,
-                new AppConfig.Noam("", "profile-1", "user-1"));
+                new AppConfig.Noam("", "profile-1", "user-1"), null);
         var unconfiguredGateway = new NoamGateway(config, mapper);
 
         assertThatThrownBy(() -> unconfiguredGateway.setLexemeStates(List.of("id1"), "KNOWN"))
