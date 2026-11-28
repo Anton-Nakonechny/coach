@@ -101,7 +101,12 @@ reads (documents, study-items, the study queue) go browser→noam directly again
 (`POST /documents` upload, `DELETE /documents/{id}`). Only the writes that *could*
 leak noam's `userId` (lexeme-states, reviews) go browser→coach-web→noam through
 `noam/NoamGateway` so the id never reaches the browser —
-`GET /api/noam/config` hands the client only `{baseUrl, profileId}`.
+`GET /api/noam/config` hands the client only `{baseUrl, profileId}`. Those writes relay
+the caller's identity as a `NoamCaller` (sealed: `Token(accessToken)` | `Legacy`),
+resolved once per request by `web/NoamCallerResolver` and passed down explicitly:
+`Token` (valid Bearer) → `PUT /me/lexeme-states` / `POST /me/reviews` with
+`Authorization: Bearer …`; `Legacy` (anonymous) → `/users/{yml user-id}/…`, no header.
+`createLexemes` (`POST /lexemes`, shared lexicon) stays anonymous for both.
 **Deleting a document** is offered twice, both routed through one
 `confirmDeleteDocument` → `openConfirmModal` → `deleteNoamDocument` chain: a dustbin
 overlaying each grid card's top-right corner, and one beside the title in a document's
@@ -119,7 +124,8 @@ triage marks made before the delete still flush — they are about lexemes, whic
 the document. The Cola tab passes no `onDelete` to `renderNoamItemList`: its list is the
 profile's queue, not a document. Config:
 `AppConfig.Noam` binds `coach.noam.base-url` / `profile-id` / `user-id`; both ids
-are hardcoded for v1, pending a `GET /profiles/{id}` lookup in noam. Degradation:
+are hardcoded for v1, pending a `GET /profiles/{id}` lookup in noam, and are used only by
+anonymous callers (signed-in ones act on their own noam data via their token). Degradation:
 if noam is unreachable (`GET /api/noam/config` fails, or the initial documents
 probe does), the 文 glyph is disabled (`probeNoamAvailability` /
 `disableDocumentsMode` in `noam.js`); a failed marks-flush on Proceed blocks it
@@ -133,11 +139,14 @@ allowance for the coach origin, tracked in the noam repo, not here.
 ## The noam boundary
 
 - **`noam/NoamGateway`** — the only class in `coach-web` that talks to noam (write-backs
-  only; reads are browser-direct). `isAvailable()` — a config check plus a 60s-cached
-  reachability probe of `GET {baseUrl}/documents?language=es` (2s timeout, never throws)
-  — is the single gate for every noam side-effect, the Spanish system prompt's verdict
+  only; reads are browser-direct). `isAvailable(NoamCaller)` — a config check plus a 60s-cached
+  probe (2s timeout, never throws): a reachability probe of `GET {baseUrl}/documents?language=es`
+  for `Legacy`; for `Token`, `GET {baseUrl}/me` with the Bearer, true only when the caller's
+  profiles include `studyLang: "es"` (cached per access token, so one user's outcome is never
+  another's) — is the single gate for every noam side-effect, the Spanish system prompt's verdict
   instruction included, and the one documented exception to "reads are browser-direct".
-  It leaks no `userId`: a blank config short-circuits to `false` with no HTTP call, and
+  It leaks no `userId`: a blank config (for `Legacy` callers a blank `user-id` too; a
+  `Token` caller needs none) short-circuits to `false` with no HTTP call, and
   any probe failure (including an unchecked `IllegalArgumentException` from a malformed
   or scheme-less `coach.noam.base-url`) is caught and cached as `false`. `createLexemes(List<LexemeDraft>)` batch-upserts words via
   `POST /lexemes`, chunked at 25 drafts per request (each item costs one sidecar call in
@@ -169,10 +178,10 @@ allowance for the coach origin, tracked in the noam repo, not here.
   "no id for this word" rather than surfacing an error to the user.
 ## Testing
 
-`NoamGateway`'s default `isAvailable() == false` (Mockito's stock boolean answer,
+`NoamGateway`'s default `isAvailable(caller) == false` (Mockito's stock boolean answer,
 unstubbed) is what keeps the pre-existing Spanish tests in `ChatApiTest` on their old,
 noam-free paths; a test exercising T14–T17 behavior must
-`when(noamGateway.isAvailable()).thenReturn(true)` explicitly.
+`when(noamGateway.isAvailable(any())).thenReturn(true)` explicitly.
 
 `noam/NoamGatewayTest` is Mockito-free — an in-process
 `com.sun.net.httpserver.HttpServer`, mirroring `DocFetchGatewayTest`'s pattern.

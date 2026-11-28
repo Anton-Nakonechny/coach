@@ -12,6 +12,7 @@ import com.coach.coach.InvalidRequestException;
 import com.coach.model.CoachType;
 import com.coach.model.ModelKey;
 import com.coach.model.ModelsConfig;
+import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
 import com.coach.noam.SpanishReviewReporter;
 import com.coach.store.ConversationFolder;
@@ -24,6 +25,8 @@ import com.coach.web.dto.MessageItem;
 import com.coach.dto.QuizQuestion;
 import com.coach.dto.TopicSection;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -58,6 +61,8 @@ import java.util.UUID;
 @RequestMapping("/api")
 public class ChatController {
 
+    private static final Logger log = LoggerFactory.getLogger(ChatController.class);
+
     private final ClaudeClient claudeClient;
     private final ConversationStore store;
     private final ModelsConfig models;
@@ -83,21 +88,22 @@ public class ChatController {
 
     /** Text-only chat turn (JSON body) — the original contract, unchanged. */
     @PostMapping(value = "/chat", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ChatResponse chat(@Valid @RequestBody ChatRequest request, Optional<AuthenticatedUser> user) {
+    public ChatResponse chat(@Valid @RequestBody ChatRequest request, Optional<AuthenticatedUser> user,
+                         NoamCaller caller) {
         var scope = scopeOf(user);
         return replayGuard.once(scope.key(), request.clientTurnId(), request.conversationId(),
-                () -> handle(request, List.of(), scope));
+                () -> handle(request, List.of(), scope, caller));
     }
 
     /** Chat turn with file attachments (multipart): a JSON {@code request} part + {@code files}. */
     @PostMapping(value = "/chat", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ChatResponse chatMultipart(@Valid @RequestPart("request") ChatRequest request,
                                       @RequestPart(value = "files", required = false) MultipartFile[] files,
-                                      Optional<AuthenticatedUser> user) {
+                                      Optional<AuthenticatedUser> user, NoamCaller caller) {
         List<MultipartFile> parts = files == null ? List.of() : List.of(files);
         var scope = scopeOf(user);
         return replayGuard.once(scope.key(), request.clientTurnId(), request.conversationId(),
-                () -> handle(request, parts, scope));
+                () -> handle(request, parts, scope, caller));
     }
 
     /** The caller's scope; a signed-in caller's {@code user.json} snapshot is kept current on the way. */
@@ -111,7 +117,8 @@ public class ChatController {
         return store.in(scopeOf(user));
     }
 
-    private ChatResponse handle(ChatRequest request, List<MultipartFile> files, ConversationScope scope) {
+    private ChatResponse handle(ChatRequest request, List<MultipartFile> files, ConversationScope scope,
+                                NoamCaller caller) {
         var folder = store.in(scope);
         CoachType coach = request.coachType() != null ? request.coachType() : CoachType.NONE;
         String message = request.message();
@@ -189,8 +196,9 @@ public class ChatController {
             folder.saveCoachMeta(conversationId, newMeta);
         // Reuse the just-built meta on a coach-start turn; continuing turns read it from disk.
         var meta = newMeta == null ? folder.coachMeta(conversationId) : Optional.of(newMeta);
-        boolean verdicts = meta.map(CoachMeta::coachType).filter(t -> t == CoachType.SPANISH).isPresent()
-                && noamGateway.isAvailable();
+        boolean spanish = meta.map(CoachMeta::coachType).filter(t -> t == CoachType.SPANISH).isPresent();
+        boolean verdicts = spanish && noamGateway.isAvailable(caller);
+        if (spanish && !verdicts) log.info("noam unavailable; 語 verdicts off for this turn");
         String system = meta.map(m -> coachService.systemPrompt(m, verdicts)).orElse(null);
 
         folder.appendMessage(conversationId, "user", message, model.value(), effort, uploaded);
@@ -202,9 +210,10 @@ public class ChatController {
             throw e;
         }
         VerdictParser.Verdicts parsed = verdicts ? VerdictParser.parse(answer) : null;
+        if (verdicts && parsed == null) log.debug("No 語 verdict block in the answer");
         String finalAnswer = parsed != null ? parsed.strippedAnswer() : answer;
         folder.appendMessage(conversationId, "assistant", finalAnswer, model.value(), effort);
-        if (parsed != null) reviewReporter.report(parsed.items());
+        if (parsed != null) reviewReporter.report(caller, parsed.items());
 
         var sentences = meta
                 .filter(m -> m.coachType() == CoachType.SPANISH)

@@ -18,7 +18,9 @@ import com.coach.anthropic.UploadedFile;
 import com.coach.config.AppConfig;
 import com.coach.docs.DocFetchGateway;
 import com.coach.noam.LexemeDraft;
+import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
+import com.coach.noam.NoamUnauthorizedException;
 import com.coach.noam.NoamUnavailableException;
 import com.coach.store.ConversationStore;
 import com.coach.word.WordPair;
@@ -27,8 +29,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ByteArrayResource;
@@ -76,6 +81,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -95,6 +101,7 @@ import static org.mockito.Mockito.when;
  * Error bodies are {@code {"message": ...}}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ExtendWith(OutputCaptureExtension.class)
 class ChatApiTest {
 
     static final Path CONV_DIR;
@@ -2393,7 +2400,7 @@ class ChatApiTest {
     @Test
     void spanishSystemPromptAsksForVerdictsWhenNoamAvailable() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
 
         postChat(spanishBody("Ser y estar", "caber"));
@@ -2417,7 +2424,7 @@ class ChatApiTest {
     @Test
     void spanishVerdictBlockIsStrippedFromAnswer() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
         String cid = json(postChat(spanishBody("Ser y estar", "caber"))).get("conversationId").asText();
 
@@ -2432,7 +2439,7 @@ class ChatApiTest {
     @Test
     void spanishVerdictBlockIsNotPersisted() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
         String cid = json(postChat(spanishBody("Ser y estar", "caber"))).get("conversationId").asText();
 
@@ -2453,7 +2460,7 @@ class ChatApiTest {
     @Test
     void spanishVerdictsReportReviewsPerWord() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) s1\n(cavar) s2\n(pala) s3");
         String cid = json(postChat(spanishBody("Ser y estar", "caber, cavar, pala")))
                 .get("conversationId").asText();
@@ -2466,15 +2473,41 @@ class ChatApiTest {
                 new LexemeDraft("caber", null),
                 new LexemeDraft("cavar", null),
                 new LexemeDraft("pala", null)));
-        verify(noamGateway).recordReview("lex-caber", "GOOD");
-        verify(noamGateway).recordReview("lex-cavar", "HARD");
-        verify(noamGateway).recordReview("lex-pala", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-caber"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-cavar"), eq("HARD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-pala"), eq("AGAIN"));
+    }
+
+    @Test
+    void spanishVerdictsLogReportedReviews(CapturedOutput output) throws IOException {
+        writeSpanishTopics("Ser y estar");
+        when(noamGateway.isAvailable(any())).thenReturn(true);
+        queueText("(caber) s1\n(cavar) s2");
+        String cid = json(postChat(spanishBody("Ser y estar", "caber, cavar")))
+                .get("conversationId").asText();
+
+        when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-caber", "lex-cavar"));
+        queueText("Corrección.\n\n===EVALUACIÓN===\n(caber) CORRECTO\n(cavar) PARCIAL");
+        postChat(chatBody("Mis traducciones.", "sonnet-4-6", null, cid));
+
+        assertThat(output).contains("Reported 2 語 review(s) to noam (Legacy caller): caber=GOOD, cavar=HARD");
+    }
+
+    @Test
+    void spanishTurnLogsWhenNoamUnavailable(CapturedOutput output) throws IOException {
+        writeSpanishTopics("Ser y estar");
+        // Default mock: isAvailable() is false.
+        queueText("(caber) Only this matches.");
+
+        postChat(spanishBody("Ser y estar", "caber"));
+
+        assertThat(output).contains("noam unavailable; 語 verdicts off for this turn");
     }
 
     @Test
     void spanishMultiWordHintReportsEachWord() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(cavar, pala) s1");
         String cid = json(postChat(spanishBody("Ser y estar", "cavar, pala"))).get("conversationId").asText();
 
@@ -2485,14 +2518,14 @@ class ChatApiTest {
         verify(noamGateway).createLexemes(List.of(
                 new LexemeDraft("cavar", null),
                 new LexemeDraft("pala", null)));
-        verify(noamGateway).recordReview("lex-cavar", "AGAIN");
-        verify(noamGateway).recordReview("lex-pala", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-cavar"), eq("AGAIN"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-pala"), eq("AGAIN"));
     }
 
     @Test
     void spanishRepeatedWordReportsWorstGradeOnce() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) s1\n(caber) s2");
         String cid = json(postChat(spanishBody("Ser y estar", "caber, caber"))).get("conversationId").asText();
 
@@ -2501,14 +2534,14 @@ class ChatApiTest {
         postChat(chatBody("Mis traducciones.", "sonnet-4-6", null, cid));
 
         verify(noamGateway).createLexemes(List.of(new LexemeDraft("caber", null)));
-        verify(noamGateway, times(1)).recordReview(any(), any());
-        verify(noamGateway).recordReview("lex-caber", "AGAIN");
+        verify(noamGateway, times(1)).recordReview(any(), any(), any());
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-caber"), eq("AGAIN"));
     }
 
     @Test
     void spanishUnknownVerdictTokenIsIgnoredButStripped() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) s1\n(pala) s2");
         String cid = json(postChat(spanishBody("Ser y estar", "caber, pala"))).get("conversationId").asText();
 
@@ -2518,7 +2551,7 @@ class ChatApiTest {
 
         assertThat(resp.get("answer").asText()).doesNotContain("===EVALUACIÓN===");
         verify(noamGateway).createLexemes(List.of(new LexemeDraft("caber", null)));
-        verify(noamGateway).recordReview("lex-caber", "GOOD");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-caber"), eq("GOOD"));
     }
 
     @Test
@@ -2534,13 +2567,13 @@ class ChatApiTest {
 
         assertThat(resp.get("answer").asText()).isEqualTo(stray);
         verify(noamGateway, never()).createLexemes(any());
-        verify(noamGateway, never()).recordReview(any(), any());
+        verify(noamGateway, never()).recordReview(any(), any(), any());
     }
 
     @Test
     void spanishSentenceListStillParsesIntoCards() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) I'm surprised.\n(pala) It's a shame.");
 
         JsonNode resp = json(postChat(spanishBody("Ser y estar", "caber, pala")));
@@ -2557,7 +2590,7 @@ class ChatApiTest {
         // content into a message with zero content blocks, which the Anthropic API rejects
         // on every later turn, permanently bricking the conversation.
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
         String cid = json(postChat(spanishBody("Ser y estar", "caber"))).get("conversationId").asText();
 
@@ -3449,9 +3482,9 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway).recordReview("lex-good", "GOOD");
-        verify(noamGateway).recordReview("lex-hard", "HARD");
-        verify(noamGateway).recordReview("lex-again", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-good"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-hard"), eq("HARD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-again"), eq("AGAIN"));
     }
 
     @Test
@@ -3472,12 +3505,12 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway, never()).recordReview(any(), any());
+        verify(noamGateway, never()).recordReview(any(), any(), any());
     }
 
     @Test
     void wordTranslateRegistersLexemesWhenNoamAvailable() {
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-1", "lex-2"));
         queueText("(caber) to fit\n(pala) shovel");
 
@@ -3491,7 +3524,7 @@ class ChatApiTest {
 
     @Test
     void wordCheckReportsReviewsForHandTypedSet() {
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-good", "lex-hard", "lex-again"));
         queueText("(caber) to fit\n(pala) shovel\n(cráneo) skull");
 
@@ -3516,9 +3549,9 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway).recordReview("lex-good", "GOOD");
-        verify(noamGateway).recordReview("lex-hard", "HARD");
-        verify(noamGateway).recordReview("lex-again", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-good"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-hard"), eq("HARD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-again"), eq("AGAIN"));
     }
 
     @Test
@@ -3532,12 +3565,12 @@ class ChatApiTest {
         JsonNode node = json(resp);
         assertThat(node.get("items")).hasSize(2);
         verify(noamGateway, never()).createLexemes(any());
-        verify(noamGateway, never()).recordReview(any(), any());
+        verify(noamGateway, never()).recordReview(any(), any(), any());
     }
 
     @Test
     void wordCheckSkipsWordWhoseLexemeIdIsNull() {
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         when(noamGateway.createLexemes(any())).thenReturn(Arrays.asList("lex-1", null));
         queueText("(caber) to fit\n(pala) shovel");
 
@@ -3554,7 +3587,7 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway, times(1)).recordReview(any(), any());
+        verify(noamGateway, times(1)).recordReview(any(), any(), any());
     }
 
     @Test
@@ -3571,7 +3604,7 @@ class ChatApiTest {
     @Test
     void checkStillGradesWhenNoamIsDown() {
         doThrow(new NoamUnavailableException("noam is down"))
-                .when(noamGateway).recordReview(any(), any());
+                .when(noamGateway).recordReview(any(), any(), any());
         List<Map<String, Object>> items = List.of(
                 Map.of("lexemeId", "lex-1", "spanish", "caber", "english", "to fit"),
                 Map.of("lexemeId", "lex-2", "spanish", "pala", "english", "shovel"));
@@ -3597,8 +3630,8 @@ class ChatApiTest {
         assertThat(resultByEnglish.get("to fit").get("correct").asBoolean()).isTrue();
         assertThat(resultByEnglish.get("shovel").get("correct").asBoolean()).isFalse();
         // The outage is swallowed per word, so a failure on one does not skip the rest.
-        verify(noamGateway).recordReview("lex-1", "GOOD");
-        verify(noamGateway).recordReview("lex-2", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-1"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-2"), eq("AGAIN"));
     }
 
     @Test
@@ -3777,7 +3810,7 @@ class ChatApiTest {
         var response = rest.postForEntity(url("/api/noam/lexeme-states"), body, String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
-        verify(noamGateway).setLexemeStates(List.of("id1", "id2"), "KNOWN");
+        verify(noamGateway).setLexemeStates(eq(LEGACY), eq(List.of("id1", "id2")), eq("KNOWN"));
     }
 
     @Test
@@ -3818,7 +3851,7 @@ class ChatApiTest {
     @Test
     void lexemeStatesReportsNoamDownAs502() {
         doThrow(new NoamUnavailableException("noam is down"))
-                .when(noamGateway).setLexemeStates(any(), any());
+                .when(noamGateway).setLexemeStates(any(), any(), any());
         Map<String, Object> body = new HashMap<>();
         body.put("lexemeIds", List.of("id1"));
         body.put("state", "KNOWN");
@@ -3829,12 +3862,27 @@ class ChatApiTest {
         assertThat(json(response).get("message").asText()).isNotBlank();
     }
 
+    @Test
+    void lexemeStates_noamRejectsRelayedToken_returns401SoTheClientRefreshes() {
+        doThrow(new NoamUnauthorizedException("noam rejected the session"))
+                .when(noamGateway).setLexemeStates(any(), any(), any());
+        Map<String, Object> body = new HashMap<>();
+        body.put("lexemeIds", List.of("id1"));
+        body.put("state", "KNOWN");
+
+        var response = exchangeAs(TOKEN_U, HttpMethod.POST, "/api/noam/lexeme-states", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(json(response).get("message").asText()).isNotBlank();
+    }
+
     // ----------------------------------------------------------------------- //
     // Signed-in users: per-user folders (Bearer token → users/<uuid>/)
     // ----------------------------------------------------------------------- //
 
     static final UUID USER_U = UUID.fromString("11111111-1111-1111-1111-111111111111");
     static final UUID USER_V = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    static final NoamCaller LEGACY = new NoamCaller.Legacy();
     static final String TOKEN_U = "tok-u";
     static final String TOKEN_V = "tok-v";
 
@@ -3864,6 +3912,49 @@ class ChatApiTest {
         try (var paths = Files.list(dir)) {
             return paths.map(p -> p.getFileName().toString()).toList();
         }
+    }
+
+    @Test
+    void noamLexemeStates_withBearer_callsGatewayWithTokenCaller() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("lexemeIds", List.of("id1"));
+        body.put("state", "KNOWN");
+
+        var response = exchangeAs(TOKEN_U, HttpMethod.POST, "/api/noam/lexeme-states", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        verify(noamGateway).setLexemeStates(eq(new NoamCaller.Token(TOKEN_U)), eq(List.of("id1")), eq("KNOWN"));
+    }
+
+    @Test
+    void wordCheck_withBearer_reportsReviewsWithTokenCaller() {
+        var seedResp = json(postSeed(Map.of("items", List.of(
+                Map.of("lexemeId", "lex-1", "spanish", "caber", "english", "to fit")))));
+        Map<String, Object> checkBody = new HashMap<>();
+        checkBody.put("setId", seedResp.get("setId").asText());
+        checkBody.put("answers", List.of("caber"));
+        checkBody.put("hintsUsed", List.of(false));
+
+        var response = exchangeAs(TOKEN_U, HttpMethod.POST, "/api/spanish/words/check", checkBody);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(noamGateway).recordReview(eq(new NoamCaller.Token(TOKEN_U)), eq("lex-1"), eq("GOOD"));
+    }
+
+    @Test
+    void spanishVerdicts_withBearer_reportReviewsWithTokenCaller() throws IOException {
+        writeSpanishTopics("Ser y estar");
+        when(noamGateway.isAvailable(any())).thenReturn(true);
+        queueText("(caber) s1");
+        String cid = json(postChatAs(TOKEN_U, spanishBody("Ser y estar", "caber")))
+                .get("conversationId").asText();
+
+        when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-caber"));
+        queueText("Corrección.\n\n===EVALUACIÓN===\n(caber) CORRECTO");
+        postChatAs(TOKEN_U, chatBody("Mis traducciones.", "sonnet-4-6", null, cid));
+
+        verify(noamGateway, times(2)).isAvailable(new NoamCaller.Token(TOKEN_U));
+        verify(noamGateway).recordReview(eq(new NoamCaller.Token(TOKEN_U)), eq("lex-caber"), eq("GOOD"));
     }
 
     @Test

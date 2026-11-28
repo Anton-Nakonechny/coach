@@ -59,6 +59,11 @@ when noam runs on another machine) never reaches the public repo. Use
 locally. `coach.noam.profile-id`/`user-id` can stay as the example's placeholder
 UUIDs unless your local noam instance requires real ones.
 
+Known gaps that are fine on the LAN but block a public deployment (anonymous lexeme
+creation, the login gate's fallback to the open admin page) are listed in
+`docs/public-deployment.md`. Read it only when asked to prepare the apps for public
+access. It isn't needed for day-to-day work.
+
 ## Architecture
 
 The **Español** coach (語 / 字 / 文) and the **noam** integration are documented in
@@ -228,14 +233,18 @@ it, returning users keep the browser-cached old file and never see the fix.
   server involvement, but every write that could leak noam's `userId`
   (lexeme-states, reviews) routes through `noam/NoamGateway` so the id never reaches
   the browser; `GET /api/noam/config` hands the client only `{baseUrl, profileId}`.
-  `NoamGateway.isAvailable()` is the one documented exception and the single gate for
+  Writes relay the caller's token: a `NoamCaller` (resolved per request by
+  `web/NoamCallerResolver`) is `Token` for a signed-in Bearer request (→ noam's
+  `/me/*` routes) or `Legacy` for anonymous ones (→ the deprecated `/users/{uid}`
+  routes with the yml ids).
+  `NoamGateway.isAvailable(NoamCaller)` is the one documented exception and the single gate for
   every noam side-effect — see `.claude/rules/espanol-noam.md`.
 
 ## Auth
 
 Google sign-in lives in a separate repo, `~/agentic/auth` (read its `CLAUDE.md`):
 **auth-service** (port 9997, the only thing touching Postgres; Google OAuth *device
-flow*, because the LAN origin `http://nakon.local` is plain http) and **auth-client**,
+flow*, because the LAN origin `http://anakon.local` is plain http) and **auth-client**,
 the library `coach-web` alone depends on. Tokens: 1 h access + 7 d refresh, the refresh
 token rotated on every use — reusing a rotated one revokes the whole session.
 
@@ -268,14 +277,19 @@ token rotated on every use — reusing a rotated one revokes the whole session.
   refresh** (concurrent 401s await the same promise) then retries once. No
   `navigator.locks` on an insecure origin, so cross-tab safety is: re-read storage before
   refreshing — a different stored access token means another tab already rotated, use
-  it — plus the `storage` event. A failed refresh clears the tokens and shows the login
+  it — plus the `storage` event. Only `/refresh` ends a session: a retry that still draws
+  a 401 went out with a just-issued pair, so it is the target's own rejection (noam's, or a
+  noam 401 relayed by `NoamUnauthorizedException`) and comes back as a plain 401 response,
+  tokens kept; a 503 from `/refresh` mid-session keeps the user on the page too (only the
+  pre-login gate falls back to `index.html`). A failed refresh clears the tokens and shows the login
   screen; on `chat.html` it throws `SignInRequiredError`, which the outbox treats as
   "keep the turn queued" (replayed from the `signin` handler), not as offline or rejected.
   `chat.html` keeps its own draft/outbox keys (`coach.chat.*`) so neither page replays the
   other's turns into the wrong scope. A 404 continuing a chat on `chat.html` drops the id
-  and starts a new chat. `noam.js` still uses raw `fetch` (no auth this phase).
-- **Known gap** until the noam phase: word/noam write-backs (`/api/spanish/words/*`,
-  `/api/noam/*`) still go to the fixed `coach.noam.user-id`, whoever is signed in.
+  and starts a new chat. On `chat.html`, `noam.js` sends the Bearer on the `/me/*` reads (via `coachAuth.fetch`); `index.html` and the documents routes stay anonymous.
+  The es profile comes from noam's `GET /me` (`profiles[].profileId`) and is re-resolved on
+  every later `signin` (dropped on `signout`), so an account switch never reuses the
+  previous user's profile.
 
 ## Testing approach (TDD)
 

@@ -42,6 +42,7 @@ async function stubBackend(page, overrides = {}) {
         logoutCalls: [],
         refreshResponse: () => ({ status: 200, body: tokenPair(2) }),
         refreshDelayMs: 0,
+        authUp: true,
         conversations: [],
         chat: null,
         posts: [],
@@ -74,6 +75,14 @@ async function stubBackend(page, overrides = {}) {
         if (state.chat) return state.chat(route, body);
         return json(route, { conversationId: body.conversationId || 'conv-1', answer: `respuesta a ${body.message}` });
     }));
+    // The pre-login healthcheck: a live auth-service rejects a token-less /me with 401.
+    // A signed-in chat.html probes noam (GET {baseUrl}/me with the Bearer) once the session
+    // exists; the developer's real config would send that token to a real host. No config
+    // keeps 文 disabled and every call local.
+    await page.route('**/api/noam/config', route => json(route, { message: 'noam unavailable' }, 503));
+    await page.route('**/api/auth/me', route => state.authUp
+        ? json(route, { message: 'Session expired' }, 401)
+        : json(route, { message: 'Sign-in service unavailable, try again' }, 503));
     await page.route('**/api/auth/refresh', async (route, request) => {
         state.refreshCalls.push(JSON.parse(request.postData()));
         if (state.refreshDelayMs) await new Promise(r => setTimeout(r, state.refreshDelayMs));
@@ -137,11 +146,12 @@ test('chat.html without tokens shows the login screen and calls no chat API', as
     const state = await stubBackend(page);
     const apiCalls = [];
     // Same-origin only: noam.js's browser-direct probe of the noam host is not a
-    // coach API, and /api/noam/config needs no session in this phase.
+    // coach API, and /api/noam/config needs no session in this phase. The token-less
+    // /api/auth/me is the login gate's own healthcheck, not a data call.
     page.on('request', r => {
         const url = new URL(r.url());
         if (url.port !== String(process.env.TEST_PORT || 9999)) return;
-        if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/noam/')) apiCalls.push(url.pathname);
+        if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/noam/') && url.pathname !== '/api/auth/me') apiCalls.push(url.pathname);
     });
 
     await page.goto('/chat.html');
@@ -365,6 +375,35 @@ test('a denied or expired code offers to start over', async ({ page }) => {
     await expect(page.locator('#authOverlay')).toContainText('Code expired, try again');
     await page.getByRole('button', { name: 'Start over' }).click();
     await expect.poll(() => state.starts).toBe(2);
+});
+
+test('an unavailable sign-in service sends chat.html to the legacy admin page before any modal', async ({ page }) => {
+    await stubBackend(page, { authUp: false });
+
+    await page.goto('/chat.html');
+
+    await expect(page).toHaveURL(/\/(index\.html)?$/);
+    await expect(page.locator('#authOverlay .auth-card')).toHaveCount(0);
+});
+
+test('a refresh that finds the sign-in service down keeps the user on chat.html', async ({ page }) => {
+    const state = await stubBackend(page, {
+        refreshResponse: () => ({ status: 503, body: { message: 'Sign-in service unavailable, try again' } }),
+    });
+    await seedTokens(page);
+
+    await page.goto('/chat.html');
+    await page.waitForLoadState('networkidle');
+    state.valid.delete('access-1');
+    await send(page, 'hola');
+
+    await expect.poll(() => state.refreshCalls.length).toBe(1);
+    await page.waitForLoadState('networkidle');
+    // An outage is not a logout, and not a reason to leave: the signed-in page, its
+    // outbox and the pair all stay for when the service returns.
+    await expect(page).toHaveURL(/\/chat\.html$/);
+    await expect(page.locator('#authOverlay')).not.toBeVisible();
+    expect((await storedTokens(page)).refreshToken).toBe('refresh-1');
 });
 
 test('polling stops once the code itself has expired', async ({ page }) => {

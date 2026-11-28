@@ -174,7 +174,31 @@
             document.body.appendChild(overlay);
         }
         overlay.hidden = false;
-        renderStart();
+        if (required) checkThenRenderStart();
+        else renderStart();
+    }
+
+    // auth-service down means nobody can sign in, so the open admin page is the only way
+    // in. The proxy answers 503 for an unreachable service; a live one rejects a token-less
+    // /me with 401, which makes it a side-effect-free healthcheck. The gate stays blank
+    // meanwhile so the login card never flashes before a redirect, and any other failure
+    // (coach-web itself unreachable) falls through to the card, where the admin page
+    // would not load either.
+    async function checkThenRenderStart() {
+        const attempt = loginAttempt;
+        overlay.replaceChildren();
+        let down = false;
+        try {
+            down = (await fetch(`${AUTH_URL}/me`)).status === 503;
+        } catch {}
+        if (attempt !== loginAttempt) return;
+        if (down) goToLegacyAdmin();
+        else renderStart();
+    }
+
+    // replace, not assign: Back must not return to a login page that can only fail.
+    function goToLegacyAdmin() {
+        location.replace('index.html');
     }
 
     function hideLogin() {
@@ -323,10 +347,44 @@
         bar.hidden = !bar.childElementCount;
     }
 
+    // ── Authenticated fetch ──────────────────────────────────
+
+    function withBearer(init, token) {
+        return { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } };
+    }
+
+    /**
+     * fetch(url, init) plus the session, on any URL. A 401 means the token was turned
+     * away before the route ran, so the pair is refreshed once (shared with every other
+     * request that failed at that moment) and the request retried exactly once. With no
+     * usable session, or one that cannot be renewed, resolves to null for the caller to
+     * decide (apiFetch throws SignInRequiredError; noam.js falls back to disabled).
+     * `required` pages additionally show the login screen. The caller's final 401
+     * response is returned when the page needs no session.
+     *
+     * Only /refresh decides that a session is over. A retry that still draws a 401 went
+     * out with a pair auth-service has just issued, so the rejection is the target's own
+     * (noam disagreeing about the token, say): it comes back as a plain 401 response and
+     * the session stays.
+     */
+    async function authFetch(url, init = {}) {
+        const token = getAccessToken();
+        if (!token) {
+            if (required) showLogin();
+            return null;
+        }
+        const response = await fetch(url, withBearer(init, token));
+        if (response.status !== 401) return response;
+        const fresh = await refreshOnce(token);
+        if (fresh) return fetch(url, withBearer(init, fresh));
+        return required ? null : response;
+    }
+
     window.coachAuth = {
         required,
         getAccessToken,
         refreshOnce,
+        fetch: authFetch,
         clear,
         showLogin,
         logout,

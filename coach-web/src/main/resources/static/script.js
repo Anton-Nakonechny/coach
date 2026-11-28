@@ -22,43 +22,21 @@ function sendsToken(path) {
     return authRequired || path.startsWith('/admin/');
 }
 
-// Headers spread, never replaced: a FormData body must keep the browser's own
-// multipart Content-Type, so none is ever set here.
-function withBearer(init, token) {
-    return { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } };
-}
-
 /**
- * fetch(`${API_URL}${path}`) plus the session. A 401 means the auth filter turned
- * the token away before the route ran, so nothing was processed: the pair is
- * refreshed — once, shared with every other request that failed at the same moment —
- * and the request retried exactly once. A session that cannot be renewed shows the
- * login screen and, on chat.html, throws SignInRequiredError rather than resolving,
- * so no caller mistakes it for an answer and the outbox keeps the turn. A network
- * failure, the refresh's included, still rejects with the TypeError the outbox
- * already knows how to queue.
+ * fetch(`${API_URL}${path}`) plus the session (coachAuth.fetch: Bearer, one shared
+ * refresh on 401, one retry). A session that cannot be renewed shows the login screen
+ * and, on chat.html, throws SignInRequiredError rather than resolving, so no caller
+ * mistakes it for an answer and the outbox keeps the turn. A network failure, the
+ * refresh's included, still rejects with the TypeError the outbox already knows how
+ * to queue.
  */
 async function apiFetch(path, init = {}) {
     const url = `${API_URL}${path}`;
-    const token = auth && sendsToken(path) ? auth.getAccessToken() : null;
-    if (!token) {
-        if (authRequired) {
-            auth.showLogin();
-            throw new SignInRequiredError();
-        }
-        return fetch(url, init);
-    }
-    const response = await fetch(url, withBearer(init, token));
-    if (response.status !== 401) return response;
-    const fresh = await auth.refreshOnce(token);
-    if (fresh) {
-        const retry = await fetch(url, withBearer(init, fresh));
-        if (retry.status !== 401) return retry;
-        auth.clear();
-        if (authRequired) auth.showLogin();
-    }
+    if (!auth || !sendsToken(path)) return fetch(url, init);
+    const response = await auth.fetch(url, init);
+    if (response) return response;
     if (authRequired) throw new SignInRequiredError();
-    return response;
+    return fetch(url, init);
 }
 
 // Matches the phone breakpoint in style.css where the rails become drawers

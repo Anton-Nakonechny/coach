@@ -18,14 +18,19 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
  * The only class in {@code coach-web} that talks to noam, the separate vocabulary
  * platform. Write-backs go through here so noam's {@code userId} never reaches the
  * browser — reads happen browser-direct against noam, with one exception:
- * {@link #isAvailable()} runs a narrow server-side reachability probe (no
- * {@code userId} involved) so server-side callers can gate their own noam
+ * {@link #isAvailable(NoamCaller)} runs a narrow server-side probe (reachability for an
+ * anonymous caller, the caller's own Spanish profile via {@code GET /me} for a signed-in
+ * one; no {@code userId} involved) so server-side callers can gate their own noam
  * side-effects synchronously before touching noam.
  *
  * <p>Modeled on {@code com.coach.docs.DocFetchGateway}: a {@link HttpClient} field
@@ -44,7 +49,7 @@ public class NoamGateway implements AutoCloseable {
     /** Drafts per {@code POST /lexemes} request — each item costs one sidecar call in noam. */
     private static final int LEXEME_CHUNK = 25;
 
-    /** How long a cached {@link #isAvailable()} outcome is trusted before re-probing. */
+    /** How long a cached {@link #isAvailable(NoamCaller)} outcome is trusted before re-probing. */
     private static final Duration PROBE_TTL = Duration.ofSeconds(60);
 
     /** Connect/read budget for the availability probe — runs inside a user-facing turn. */
@@ -57,6 +62,7 @@ public class NoamGateway implements AutoCloseable {
     private final AppConfig.Noam config;
     private final ObjectMapper mapper;
     private volatile Probe probe;
+    private final Map<String, Probe> tokenProbes = new ConcurrentHashMap<>();
 
     public NoamGateway(AppConfig config, ObjectMapper mapper) {
         this.config = config.noam();
@@ -81,27 +87,62 @@ public class NoamGateway implements AutoCloseable {
 
     private record FailedLexeme(String surface, String reason) { }
 
-    /** Whether noam is configured and reachable. Never throws; false on any doubt. */
-    public boolean isAvailable() {
+    /**
+     * Whether noam side-effects can work for {@code caller}. Never throws; false on any doubt.
+     * An anonymous caller needs noam reachable and the yml user id set; a signed-in one needs
+     * noam to know them and hold a Spanish study profile for them ({@code GET /me}), since
+     * every review or state write for a user without one would fail.
+     */
+    public boolean isAvailable(NoamCaller caller) {
         if (config.baseUrl().isBlank()) return false;
+        if (caller instanceof NoamCaller.Token token) return hasSpanishProfile(token.accessToken());
         if (config.userId().isBlank()) return false;
 
         var cached = probe;
-        if (cached != null && Duration.between(cached.checkedAt(), Instant.now()).compareTo(PROBE_TTL) < 0)
-            return cached.ok();
+        if (isFresh(cached)) return cached.ok();
 
-        var fresh = new Probe(Instant.now(), probeReachable());
+        var fresh = new Probe(Instant.now(), probe("/documents?language=es", request -> request, body -> true));
         probe = fresh;
         return fresh.ok();
     }
 
-    private boolean probeReachable() {
+    /** Cached per access token, so one user's outcome is never reused for another. */
+    private boolean hasSpanishProfile(String accessToken) {
+        var cached = tokenProbes.get(accessToken);
+        if (isFresh(cached)) return cached.ok();
+
+        var fresh = new Probe(Instant.now(), probe("/me",
+                request -> request.header("Authorization", "Bearer " + accessToken),
+                this::listsSpanishProfile));
+        tokenProbes.values().removeIf(Predicate.not(NoamGateway::isFresh));
+        tokenProbes.put(accessToken, fresh);
+        return fresh.ok();
+    }
+
+    private boolean listsSpanishProfile(String meBody) throws IOException {
+        for (var profile : mapper.readTree(meBody).path("profiles"))
+            if ("es".equals(profile.path("studyLang").asText())) return true;
+        return false;
+    }
+
+    private static boolean isFresh(Probe cached) {
+        return cached != null && Duration.between(cached.checkedAt(), Instant.now()).compareTo(PROBE_TTL) < 0;
+    }
+
+    @FunctionalInterface
+    private interface BodyCheck {
+        boolean test(String body) throws IOException;
+    }
+
+    /** GET {@code path} on the probe budget: false on a non-2xx or any failure, else {@code check} of the body. */
+    private boolean probe(String path, UnaryOperator<HttpRequest.Builder> sign, BodyCheck check) {
         try {
-            var request = HttpRequest.newBuilder(URI.create(config.baseUrl() + "/documents?language=es"))
+            var request = sign.apply(HttpRequest.newBuilder(URI.create(config.baseUrl() + path)))
                     .timeout(PROBE_TIMEOUT)
                     .GET()
                     .build();
-            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() / 100 == 2;
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            return response.statusCode() / 100 == 2 && check.test(response.body());
         } catch (IOException e) {
             return false;
         } catch (InterruptedException e) {
@@ -113,18 +154,17 @@ public class NoamGateway implements AutoCloseable {
     }
 
     /** Bulk-set lexeme states. Chunks at 500 ids (noam's maxItems). No-op on an empty list. */
-    public void setLexemeStates(List<String> lexemeIds, String state) {
+    public void setLexemeStates(NoamCaller caller, List<String> lexemeIds, String state) {
         if (lexemeIds.isEmpty()) return;
         for (int start = 0; start < lexemeIds.size(); start += MAX_CHUNK) {
             var chunk = lexemeIds.subList(start, Math.min(start + MAX_CHUNK, lexemeIds.size()));
-            put("/users/" + config.userId() + "/lexeme-states",
-                    new LexemeStatesBody(chunk, state, "MANUAL_BULK"));
+            put(caller, "/lexeme-states", new LexemeStatesBody(chunk, state, "MANUAL_BULK"));
         }
     }
 
     /** Record one review event. */
-    public void recordReview(String lexemeId, String grade) {
-        post("/users/" + config.userId() + "/reviews", new ReviewBody(lexemeId, grade, "EXAM"));
+    public void recordReview(NoamCaller caller, String lexemeId, String grade) {
+        post(caller, "/reviews", new ReviewBody(lexemeId, grade, "EXAM"));
     }
 
     /**
@@ -193,18 +233,28 @@ public class NoamGateway implements AutoCloseable {
         return new ArrayList<>(Collections.nCopies(size, null));
     }
 
-    private void put(String path, Object body) {
-        send(request(path).PUT(HttpRequest.BodyPublishers.ofString(writeJson(body))));
+    /** PUT to the caller's own resource: {@code /me<suffix>} with a Bearer, else {@code /users/{id}<suffix>}. */
+    private void put(NoamCaller caller, String suffix, Object body) {
+        send(request(caller, suffix).PUT(HttpRequest.BodyPublishers.ofString(writeJson(body))));
     }
 
-    private void post(String path, Object body) {
-        send(request(path).POST(HttpRequest.BodyPublishers.ofString(writeJson(body))));
+    private void post(NoamCaller caller, String suffix, Object body) {
+        send(request(caller, suffix).POST(HttpRequest.BodyPublishers.ofString(writeJson(body))));
     }
 
     private String postForBody(String path, Object body) {
         return sendForBody(request(path).POST(HttpRequest.BodyPublishers.ofString(writeJson(body))));
     }
 
+    private HttpRequest.Builder request(NoamCaller caller, String suffix) {
+        return switch (caller) {
+            case NoamCaller.Token token ->
+                    request("/me" + suffix).header("Authorization", "Bearer " + token.accessToken());
+            case NoamCaller.Legacy legacy -> request("/users/" + config.userId() + suffix);
+        };
+    }
+
+    /** Anonymous request — no {@code Authorization} header (noam rejects an invalid one on any route). */
     private HttpRequest.Builder request(String path) {
         try {
             return HttpRequest.newBuilder(URI.create(config.baseUrl() + path))
@@ -237,6 +287,7 @@ public class NoamGateway implements AutoCloseable {
         try {
             var response = client.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() / 100 == 2) return response.body();
+            if (response.statusCode() == 401) throw new NoamUnauthorizedException("noam rejected the session");
             throw new NoamUnavailableException("noam returned HTTP " + response.statusCode());
         } catch (IOException e) {
             throw new NoamUnavailableException("noam request failed", e);

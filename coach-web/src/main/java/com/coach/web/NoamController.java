@@ -2,6 +2,7 @@ package com.coach.web;
 
 import com.coach.coach.InvalidRequestException;
 import com.coach.config.AppConfig;
+import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
 import com.coach.web.dto.LexemeStatesRequest;
 import com.coach.web.dto.NoamConfigResponse;
@@ -18,7 +19,8 @@ import java.util.Set;
 /**
  * Browser-facing configuration for the noam vocabulary platform, plus the
  * write-back route for marking lexeme states. The noam user id stays server-side
- * (used only for write-backs, via {@link NoamGateway}) and is never returned here.
+ * (used only for anonymous write-backs, via {@link NoamGateway}) and is never returned here;
+ * signed-in callers' writes relay their own Bearer token instead.
  */
 @RestController
 @RequestMapping("/api/noam")
@@ -42,11 +44,11 @@ public class NoamController {
 
     @PostMapping("/lexeme-states")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void lexemeStates(@RequestBody LexemeStatesRequest request) {
+    public void lexemeStates(@RequestBody LexemeStatesRequest request, NoamCaller caller) {
         if (request.state() == null || !VALID_STATES.contains(request.state()))
             throw new InvalidRequestException("state must be one of KNOWN, IGNORED, NEW");
         var lexemeIds = request.lexemeIds();
         if (lexemeIds == null || lexemeIds.isEmpty()) return;
-        noamGateway.setLexemeStates(lexemeIds, request.state());
+        noamGateway.setLexemeStates(caller, lexemeIds, request.state());
     }
 }
