@@ -98,11 +98,28 @@ Request flow (`coach-web`): `static/script.js` → `POST /api/chat` →
 the assistant turn, returns the answer. The Anthropic API is stateless, so **every
 turn resends the full history** rebuilt from disk.
 
-Whenever a static JS file changes (`script.js`, `noam.js`, `auth.js`), bump its own
+Whenever a static JS file changes (`script.js`, `noam.js`, `auth.js`, `voice.js`), bump its own
 cache-bust query string in `static/index.html` (`<script src="script.js?v=N">`,
 increment `N`). Each file has its own independent `v`; only bump the one(s) you
 touched — in **both** `index.html` and `chat.html`, which load the same files. Without
 it, returning users keep the browser-cached old file and never see the fix.
+
+**Voice (`voice.js`)** — `window.coachVoice`, a generic, dependency-free wrapper over the
+browser's Web Speech API, used today only by the Español 谈 mode (see
+`.claude/rules/espanol-noam.md`). The coach server never receives audio, only the text the
+user presses Send on. Speech → text is `SpeechRecognition`/`webkitSpeechRecognition`: Chrome/Edge
+stream the mic audio to Google's speech service, Safari uses Apple's (on-device for some
+languages), and Firefox has none, so the mic button stays hidden. Text → speech is
+`speechSynthesis` with on-device OS voices (`es-ES`). The mic needs a **secure context**
+(HTTPS or `localhost`), so on the LAN `http://anakon.local:9999` it's hidden. Serve
+`https://anakon.local` through Caddy on the server Mac (`anakon.local { tls internal;
+handle_path /noam/* { reverse_proxy localhost:8080 }; reverse_proxy localhost:9999 }`), and trust
+Caddy's root CA once per device (`caddy trust` on the Mac; elsewhere install
+`~/Library/Application Support/Caddy/pki/authorities/local/root.crt`). Proxying noam under the
+same origin avoids mixed content; point the local `coach.noam.base-url` at
+`https://anakon.local/noam/api/v1`. The JVM doesn't trust Caddy's CA, so check that first if
+`NoamGateway` writes fail after the switch. Sign-in is per origin (tokens live in
+`localStorage`). It loads before `script.js`; bump `voice.js?v=N` in both pages on every change.
 
 - **`model/ModelsConfig`** — source of truth. The ordered `MODELS` list drives both
   the `/api/models` UI payload and per-model request shaping; `supportsEffort` /
