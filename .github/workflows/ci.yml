@@ -21,6 +21,14 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
           cache: maven
+      # auth-client isn't on Maven Central; build it from the (public) auth repo at the
+      # tag matching coach-web's pinned version. Bump both together.
+      - uses: actions/checkout@v7
+        with:
+          repository: Anton-Nakonechny/auth
+          ref: v0.1.1
+          path: _deps/auth
+      - run: mvn --batch-mode -f _deps/auth/pom.xml -pl auth-client -am -DskipTests install
       - run: mvn --batch-mode test
 
   e2e:
@@ -37,6 +45,12 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
           cache: maven
+      - uses: actions/checkout@v7
+        with:
+          repository: Anton-Nakonechny/auth
+          ref: v0.1.1
+          path: _deps/auth
+      - run: mvn --batch-mode -f _deps/auth/pom.xml -pl auth-client -am -DskipTests install
       - uses: actions/setup-node@v7
         with:
           node-version: '20'
