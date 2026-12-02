@@ -2608,6 +2608,210 @@ class ChatApiTest {
         assertThat(next.getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 
+    // ── 谈: spoken Spanish conversation (own coach type, never touches noam) ── //
+
+    private static final String CONVERSATION_OPENING = "¡Hola! ¿Qué tal el día?\n===TEMA===\nSaludo";
+
+    /** Starts a 谈 chat whose opening reply is {@link #CONVERSATION_OPENING}; returns its id. */
+    private String startSpanishConversation() {
+        queueText(CONVERSATION_OPENING);
+        return json(postChat(coachBody("spanish-conversation"))).get("conversationId").asText();
+    }
+
+    /** One user reply in a 谈 chat, answered with {@code tutorReply}. */
+    private JsonNode converse(String cid, String userMessage, String tutorReply) {
+        queueText(tutorReply);
+        return json(postChat(chatBody(userMessage, "opus-4-8", null, cid)));
+    }
+
+    private String firstPreview() {
+        return json(rest.getForEntity(url("/api/conversations"), String.class)).get(0).get("preview").asText();
+    }
+
+    @Test
+    void chat_startSpanishConversation_mintsChatWithOpeningInstructionAndConversationPersona() {
+        when(noamGateway.isAvailable(any())).thenReturn(true);
+        queueText(CONVERSATION_OPENING);
+
+        var resp = postChat(coachBody("spanish-conversation"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var call = gatewayCalls.get(0);
+        assertThat(call.system()).contains("===CORRECCIONES===").contains("===TEMA===")
+                .doesNotContain("===EVALUACIÓN===");
+        assertThat(roles(call)).containsExactly("user");
+        assertThat(textOf(call.messages().get(0))).isEqualTo("Empieza la conversación.");
+        var cid = json(resp).get("conversationId").asText();
+        var messages = json(rest.getForEntity(url("/api/conversations/" + cid), String.class));
+        assertThat(messages.get(0).get("content").asText()).isEqualTo("Empieza la conversación.");
+        var items = json(rest.getForEntity(url("/api/conversations"), String.class));
+        assertThat(items.get(0).get("coachType").asText()).isEqualTo("spanish-conversation");
+    }
+
+    @Test
+    void chat_startSpanishConversationWithMessageTopicOrFiles_returns400() throws IOException {
+        var withMessage = coachBody("spanish-conversation");
+        withMessage.put("message", "Hola");
+        var withTopic = coachBody("spanish-conversation");
+        withTopic.put("topic", "Viajes");
+
+        var messageResp = postChat(withMessage);
+        var topicResp = postChat(withTopic);
+        var filesResp = postChatMultipart(coachBody("spanish-conversation"),
+                List.of(new PartFile("notes.md", "text/markdown", "# hi".getBytes(UTF_8))));
+
+        assertThat(messageResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(json(messageResp).get("message").asText()).contains("message must be blank");
+        assertThat(topicResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(filesResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(json(filesResp).get("message").asText()).contains("files are not allowed");
+        assertThat(gatewayCalls).isEmpty();
+        try (var paths = Files.list(CONV_DIR)) {
+            assertThat(paths.filter(Files::isRegularFile).toList()).isEmpty();
+        }
+    }
+
+    @Test
+    void chat_spanishConversationReplyWithCorrections_returnsSpokenTextAndCorrections() {
+        var cid = startSpanishConversation();
+
+        var resp = converse(cid, "Ayer yo he ido al trabajo en bici",
+                "¡Qué deportista! ¿Cuánto tardas?\n===CORRECCIONES===\n"
+                        + "Ayer yo he ido → Ayer fui — con «ayer» se usa el indefinido\n===TEMA===\nTransporte");
+
+        assertThat(resp.get("answer").asText()).isEqualTo("¡Qué deportista! ¿Cuánto tardas?");
+        assertThat(resp.get("corrections")).hasSize(1);
+        var item = resp.get("corrections").get(0);
+        assertThat(item.get("original").asText()).isEqualTo("Ayer yo he ido");
+        assertThat(item.get("corrected").asText()).isEqualTo("Ayer fui");
+        assertThat(item.get("explanation").asText()).isEqualTo("con «ayer» se usa el indefinido");
+    }
+
+    @Test
+    void chat_spanishConversationReplyWithoutCorrections_returnsEmptyCorrections() {
+        queueText(CONVERSATION_OPENING);
+
+        var resp = json(postChat(coachBody("spanish-conversation")));
+
+        assertThat(resp.get("answer").asText()).isEqualTo("¡Hola! ¿Qué tal el día?");
+        assertThat(resp.get("corrections").isArray()).isTrue();
+        assertThat(resp.get("corrections")).isEmpty();
+    }
+
+    @Test
+    void chat_otherCoach_correctionsNull() {
+        queueText("Hello there.");
+
+        var resp = json(postChat(chatBody("hi", "opus-4-8", null, null)));
+
+        assertThat(resp.get("corrections").isNull()).isTrue();
+    }
+
+    @Test
+    void chat_spanishConversationTurn_persistsRawAnswerAndResendsItInHistory() {
+        var cid = startSpanishConversation();
+        var raw = "Vale. ¿Y tú?\n===CORRECCIONES===\nyo sabo → yo sé — irregular\n===TEMA===\nVerbos";
+        converse(cid, "yo sabo", raw);
+
+        converse(cid, "Bien", "Genial.\n===TEMA===\nVerbos");
+
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(textOf(call.messages().get(1))).isEqualTo(CONVERSATION_OPENING);
+        assertThat(textOf(call.messages().get(3))).isEqualTo(raw);
+    }
+
+    @Test
+    void history_spanishConversation_derivesSpokenContentAndCorrections() {
+        var cid = startSpanishConversation();
+        converse(cid, "yo sabo", "Vale. ¿Y tú?\n===CORRECCIONES===\nyo sabo → yo sé — irregular\n===TEMA===\nVerbos");
+
+        var messages = json(rest.getForEntity(url("/api/conversations/" + cid), String.class));
+
+        assertThat(messages.get(0).get("corrections").isNull()).isTrue();
+        assertThat(messages.get(1).get("content").asText()).isEqualTo("¡Hola! ¿Qué tal el día?");
+        assertThat(messages.get(1).get("corrections")).isEmpty();
+        assertThat(messages.get(2).get("content").asText()).isEqualTo("yo sabo");
+        assertThat(messages.get(2).get("corrections").isNull()).isTrue();
+        assertThat(messages.get(3).get("content").asText()).isEqualTo("Vale. ¿Y tú?");
+        assertThat(messages.get(3).get("corrections")).hasSize(1);
+        assertThat(messages.get(3).get("corrections").get(0).get("corrected").asText()).isEqualTo("yo sé");
+        assertThat(messages.get(3).get("sentences").isNull()).isTrue();
+    }
+
+    @Test
+    void history_otherCoach_correctionsNull() {
+        queueText("Hello there.");
+        var cid = json(postChat(chatBody("hi", "opus-4-8", null, null))).get("conversationId").asText();
+
+        var messages = json(rest.getForEntity(url("/api/conversations/" + cid), String.class));
+
+        messages.forEach(m -> assertThat(m.get("corrections").isNull()).isTrue());
+    }
+
+    @Test
+    void conversations_newSpanishConversation_previewIsFlagConversacion() {
+        startSpanishConversation();
+
+        assertThat(firstPreview()).isEqualTo("🇪🇸 Conversación");
+    }
+
+    @Test
+    void chat_spanishConversationBeforeThirdReply_topicNotCaptured() {
+        var cid = startSpanishConversation();
+
+        converse(cid, "Bien, trabajando desde casa", "¿Te gusta?\n===TEMA===\nTrabajo remoto");
+        converse(cid, "Sí, mucho", "¿Por qué?\n===TEMA===\nTrabajo remoto");
+
+        assertThat(firstPreview()).isEqualTo("🇪🇸 Conversación");
+    }
+
+    @Test
+    void chat_spanishConversationThirdReply_capturesTopicIntoPreview() {
+        var cid = startSpanishConversation();
+        converse(cid, "Bien, trabajando desde casa", "¿Te gusta?\n===TEMA===\nTrabajo remoto");
+        converse(cid, "Sí, mucho", "¿Por qué?\n===TEMA===\nTrabajo remoto");
+
+        converse(cid, "No pierdo tiempo", "Claro.\n===TEMA===\nTrabajo remoto");
+
+        assertThat(firstPreview()).isEqualTo("🇪🇸 🎤 Trabajo remoto");
+    }
+
+    @Test
+    void chat_spanishConversationAfterCapture_topicNotOverwritten() {
+        var cid = startSpanishConversation();
+        converse(cid, "Uno", "a\n===TEMA===\nTrabajo remoto");
+        converse(cid, "Dos", "b\n===TEMA===\nTrabajo remoto");
+        converse(cid, "Tres", "c\n===TEMA===\nTrabajo remoto");
+
+        converse(cid, "Cuatro", "d\n===TEMA===\nViajes");
+
+        assertThat(firstPreview()).isEqualTo("🇪🇸 🎤 Trabajo remoto");
+    }
+
+    @Test
+    void chat_spanishConversationThirdReplyWithoutTopicLine_capturesOnNextReply() {
+        var cid = startSpanishConversation();
+        converse(cid, "Uno", "a\n===TEMA===\nComida");
+        converse(cid, "Dos", "b\n===TEMA===\nComida");
+        converse(cid, "Tres", "c sin tema");
+        assertThat(firstPreview()).isEqualTo("🇪🇸 Conversación");
+
+        converse(cid, "Cuatro", "d\n===TEMA===\nViajes");
+
+        assertThat(firstPreview()).isEqualTo("🇪🇸 🎤 Viajes");
+    }
+
+    @Test
+    void chat_spanishConversation_neverCallsNoam() {
+        when(noamGateway.isAvailable(any())).thenReturn(true);
+        var cid = startSpanishConversation();
+
+        converse(cid, "Ayer yo he ido", "Vale.\n===CORRECCIONES===\nAyer yo he ido → Ayer fui — indefinido\n"
+                + "===TEMA===\nTrabajo");
+
+        verifyNoInteractions(noamGateway);
+    }
+
     @Test
     void unknownCoachTypeReturns400() {
         ResponseEntity<String> resp = postChat(coachBody("guru-9000"));

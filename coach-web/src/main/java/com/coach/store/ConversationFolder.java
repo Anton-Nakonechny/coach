@@ -174,6 +174,7 @@ public final class ConversationFolder {
                         text(node, "effort"),
                         attachments(node.get("attachments")),
                         null,
+                        null,
                         null));
             }
         } catch (IOException e) {

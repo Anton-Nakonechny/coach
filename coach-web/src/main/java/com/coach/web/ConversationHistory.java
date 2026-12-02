@@ -5,6 +5,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import com.coach.coach.CoachMeta;
+import com.coach.coach.ConversationReplyParser;
 import com.coach.coach.QuestionParser;
 import com.coach.coach.SentenceParser;
 import com.coach.dto.SentenceItem;
@@ -34,7 +35,18 @@ final class ConversationHistory {
             return enrichAssistant(messages, ConversationHistory::parseSentences, MessageItem::withSentences);
         if (coachType == CoachType.CLAUDE_ARCHITECT)
             return enrichAssistant(messages, QuestionParser::parse, MessageItem::withQuestion);
+        if (coachType == CoachType.SPANISH_CONVERSATION)
+            return enrichAssistant(messages, ConversationReplyParser::parse,
+                    (m, reply) -> m.withCorrections(reply.spokenText(), reply.corrections()));
         return messages;
+    }
+
+    /** User replies in a stored conversation, the synthetic opening instruction excluded. */
+    static long userReplies(ConversationFolder folder, String conversationId) {
+        var userTurns = folder.loadMessages(conversationId).stream()
+                .filter(m -> m.role() == Role.USER)
+                .count();
+        return Math.max(0, userTurns - 1);
     }
 
     static List<SentenceItem> parseSentences(String text) {

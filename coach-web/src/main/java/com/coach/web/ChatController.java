@@ -6,6 +6,7 @@ import com.coach.anthropic.ClaudeClient;
 import com.coach.attach.AttachmentService;
 import com.coach.coach.CoachMeta;
 import com.coach.coach.CoachService;
+import com.coach.coach.ConversationReplyParser;
 import com.coach.coach.QuestionParser;
 import com.coach.coach.VerdictParser;
 import com.coach.coach.InvalidRequestException;
@@ -150,6 +151,11 @@ public class ChatController {
             if (!files.isEmpty())
                 throw new InvalidRequestException(
                         "files are not allowed when starting a " + coach.shortLabel() + " coach chat");
+        } else if (coach == CoachType.SPANISH_CONVERSATION) {
+            if (StringUtils.hasText(message))
+                throw new InvalidRequestException("message must be blank when starting a coach chat");
+            if (!files.isEmpty())
+                throw new InvalidRequestException("files are not allowed when starting a Spanish conversation");
         } else if (coach != CoachType.NONE) {
             if (StringUtils.hasText(message))
                 throw new InvalidRequestException("message must be blank when starting a coach chat");
@@ -186,6 +192,9 @@ public class ChatController {
         } else if (coach == CoachType.SYSTEM_DESIGN) {
             newMeta = coachService.startSystemDesign(request.topic().trim());
             message = coachService.systemDesignOpeningInstruction(newMeta);
+        } else if (coach == CoachType.SPANISH_CONVERSATION) {
+            newMeta = coachService.startSpanishConversation();
+            message = CoachService.SPANISH_CONVERSATION_OPENING_INSTRUCTION;
         } else if (coach != CoachType.NONE) {
             newMeta = coachService.startCoach(coach);
         }
@@ -223,7 +232,25 @@ public class ChatController {
                 .filter(m -> m.coachType() == CoachType.CLAUDE_ARCHITECT)
                 .map(__ -> QuestionParser.parse(finalAnswer))
                 .orElse(null);
-        return new ChatResponse(finalAnswer, model, conversationId, sentences, question);
+        var conversation = meta.filter(m -> m.coachType() == CoachType.SPANISH_CONVERSATION);
+        if (conversation.isEmpty())
+            return new ChatResponse(finalAnswer, model, conversationId, sentences, question, null);
+        // 谈: the raw reply (both blocks) stays persisted; the client gets only the spoken text.
+        var reply = ConversationReplyParser.parse(finalAnswer);
+        captureConversationTopic(folder, conversationId, conversation.get(), reply.topic());
+        return new ChatResponse(reply.spokenText(), model, conversationId, sentences, question, reply.corrections());
+    }
+
+    /**
+     * Saves a 谈 chat's topic into its meta once it has enough user replies — only while no
+     * topic is set yet, so a captured caption never shifts; a reply without one retries next turn.
+     */
+    private void captureConversationTopic(ConversationFolder folder, String conversationId, CoachMeta meta,
+                                          String topic) {
+        if (meta.topic() != null || topic == null) return;
+        if (ConversationHistory.userReplies(folder, conversationId) < CoachService.CONVERSATION_TOPIC_AFTER_ROUNDS)
+            return;
+        folder.saveCoachMeta(conversationId, new CoachMeta(meta.coachType(), meta.promptFile(), topic));
     }
 
     @GetMapping("/coaches/spanish/topics")
