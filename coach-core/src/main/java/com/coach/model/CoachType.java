@@ -9,7 +9,8 @@ public enum CoachType {
     SPANISH("spanish"),
     CLAUDE_ARCHITECT("claude-architect"),
     JAVA("java"),
-    SYSTEM_DESIGN("system-design");
+    SYSTEM_DESIGN("system-design"),
+    SPANISH_CONVERSATION("spanish-conversation");
 
     private final String value;
 
@@ -27,6 +28,7 @@ public enum CoachType {
             case CLAUDE_ARCHITECT -> "Claude";
             case JAVA -> "Java";
             case SYSTEM_DESIGN -> "System Design";
+            case SPANISH_CONVERSATION -> "Español";
         };
     }
 

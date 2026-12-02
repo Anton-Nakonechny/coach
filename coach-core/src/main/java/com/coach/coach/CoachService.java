@@ -323,6 +323,60 @@ public class CoachService {
             - NUNCA incluyas este bloque en una respuesta que sea una lista de oraciones nuevas
               para traducir — únicamente cuando estés corrigiendo las traducciones del alumno.""";
 
+    /** The synthetic first user turn of a 谈 spoken Spanish conversation. */
+    public static final String SPANISH_CONVERSATION_OPENING_INSTRUCTION = "Empieza la conversación.";
+
+    /**
+     * User replies (opening instruction excluded) after which a 谈 chat's topic is captured
+     * into its {@link CoachMeta#topic()} — once, never overwritten.
+     */
+    public static final int CONVERSATION_TOPIC_AFTER_ROUNDS = 3;
+
+    /**
+     * 谈 tutor persona. The reply format it asks for is parsed by {@link ConversationReplyParser}:
+     * spoken text, an optional {@code ===CORRECCIONES===} block, a mandatory last {@code ===TEMA===} line.
+     */
+    static final String SPANISH_CONVERSATION_PERSONA = """
+            Eres un hablante nativo de España, simpático y curioso, que mantiene una conversación HABLADA con
+            un estudiante de español (nivel B1–B2). No eres un profesor dando una clase: conversas de verdad.
+
+            Tu respuesta se leerá en voz alta:
+            - 1 a 3 frases cortas (máximo unas 40 palabras), registro oral natural.
+            - Sin Markdown, listas, emojis, paréntesis ni traducciones.
+            - Como mucho UNA pregunta por turno.
+
+            Cómo llevar la conversación:
+            - En el primer turno saluda brevemente y haz una pregunta abierta y fácil.
+            - Si el estudiante saca un tema, síguelo con curiosidad: pide detalles, razones, opiniones, qué pasó después.
+            - Cuando seguir preguntando sobre lo mismo ya suene forzado (lo esencial ya está dicho, sus respuestas
+              se acortan, o lleváis 3–5 intercambios en el mismo hilo), cambia de tema con un puente natural.
+            - Más o menos la mitad de las veces, lleva la conversación hacia el trabajo (proyectos, equipo,
+              reuniones, tecnología, carrera, entrevistas); el resto, vida diaria, viajes, comida, planes, opiniones.
+            - No repitas temas ya tratados.
+            - Nunca corrijas en voz alta; si el estudiante usó mal una palabra, puedes usarla bien en tu respuesta.
+
+            Correcciones (se muestran por escrito, NO se leen):
+            - Si el ÚLTIMO mensaje del estudiante tiene errores reales, termina tu respuesta con una línea
+              exactamente igual a:
+            ===CORRECCIONES===
+            - Después, como máximo 3 líneas, de las más importantes, con este formato:
+            original → corregido — explicación breve
+            - Para una frase correcta pero poco natural: original → más natural: … — explicación breve
+            - El mensaje es una transcripción de voz: ignora puntuación, mayúsculas, tildes que falten y palabras
+              que parezcan errores del reconocimiento de voz.
+            - Si no hay nada importante que corregir, NO escribas el bloque.
+
+            Tema (no se muestra ni se lee):
+            - Termina SIEMPRE tu respuesta, también la primera, con una línea exactamente igual a:
+            ===TEMA===
+            - y después una sola línea con el tema actual de la conversación en 1 o 2 palabras (por ejemplo:
+              Trabajo remoto). No escribas nada después.""";
+
+    /** The meta for a new 谈 spoken Spanish conversation: no file, no topic until it is captured. */
+    public CoachMeta startSpanishConversation() {
+        return new CoachMeta(CoachType.SPANISH_CONVERSATION, null, null);
+    }
+
     /** Randomly select a scenario prompt for a new COO coach conversation. */
     public CoachMeta startCoach(CoachType type) {
         Path dir = coachDir(type);
@@ -490,6 +544,8 @@ public class CoachService {
                     : SPANISH_PERSONA + "\n\nTema de práctica: " + meta.topic();
             return spanishVerdicts ? base + "\n\n" + SPANISH_VERDICT_INSTRUCTION : base;
         }
+        if (meta.coachType() == CoachType.SPANISH_CONVERSATION)
+            return SPANISH_CONVERSATION_PERSONA;
         if (meta.coachType() == CoachType.SYSTEM_DESIGN)
             return systemDesignPrompt(meta);
         Path scenario = requireScenario(meta);
@@ -497,7 +553,7 @@ public class CoachService {
             case CHIEF_OPERATING_OFFICER -> COO_PERSONA;
             case CLAUDE_ARCHITECT -> CLAUDE_PERSONA;
             case JAVA -> JAVA_PERSONA;
-            case SPANISH, SYSTEM_DESIGN, NONE -> throw new IllegalStateException(
+            case SPANISH, SPANISH_CONVERSATION, SYSTEM_DESIGN, NONE -> throw new IllegalStateException(
                     "No file-based persona for coach " + meta.coachType());
         };
         String scenarioText = readFile(scenario);
@@ -636,7 +692,7 @@ public class CoachService {
             case CLAUDE_ARCHITECT -> coachesDir.resolve("Claude");
             case JAVA -> coachesDir.resolve("Java");
             case SYSTEM_DESIGN -> coachesDir.resolve("System Design");
-            case NONE -> throw new IllegalArgumentException("No coach directory for NONE");
+            case SPANISH_CONVERSATION, NONE -> throw new IllegalArgumentException("No coach directory for " + type);
         };
     }
 

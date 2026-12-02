@@ -18,6 +18,9 @@ public record CoachMeta(CoachType coachType, String promptFile, String topic) {
 
     /** Sidebar label: Spanish shows the topic; COO shows the scenario filename; Claude Architect shows the stem; System Design shows the case or the drill. */
     public String preview() {
+        // 谈 has no "label · suffix" shape: a flag caption until the topic is captured.
+        if (coachType == CoachType.SPANISH_CONVERSATION)
+            return topic == null || topic.isBlank() ? "🇪🇸 Conversación" : "🇪🇸 🎤 " + topic;
         String stem = promptFile != null ? promptFile.replaceFirst("(?i)\\.md$", "") : "";
         String suffix = switch (coachType) {
             // A topic-less Spanish chat (字 word-list practice) has no topic to show.
