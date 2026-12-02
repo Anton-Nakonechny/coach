@@ -1,0 +1,310 @@
+const { test, expect } = require('@playwright/test');
+const { MODELS_RESPONSE } = require('./fixtures');
+
+// Español 谈: a spoken conversation. Speech runs in the browser (Web Speech API), so
+// both halves are replaced with fakes before the page loads — headless Chromium has a
+// real webkitSpeechRecognition that would otherwise try to open a microphone.
+// push-to-talk only fills the composer (never sends), and only live replies are read
+// aloud; history, draft restore and outbox replay stay silent.
+
+const CONVERSATION_ID = 'conv-1';
+const OPENING = 'Hola, ¿qué tal? ¿Cómo te ha ido el día?';
+const OPENING_INSTRUCTION = 'Empieza la conversación.';
+const CORRECTION = { original: 'yo he ido', corrected: 'fui', explanation: 'Con «ayer» se usa el indefinido.' };
+
+async function fakeSpeech(page, { recognition = true } = {}) {
+    await page.addInitScript(withRecognition => {
+        window.__rec = [];
+        class FakeRecognition {
+            constructor() { window.__rec.push(this); }
+            start() { this.started = true; }
+            stop() { this.onend?.(); }
+            abort() { this.onend?.(); }
+            emit(text, isFinal) {
+                const r = [{ transcript: text }];
+                r.isFinal = isFinal;
+                this.onresult?.({ resultIndex: 0, results: [r] });
+                if (isFinal) this.onend?.();
+            }
+            fail(error) { this.onerror?.({ error }); this.onend?.(); }
+        }
+        window.SpeechRecognition = window.webkitSpeechRecognition = withRecognition ? FakeRecognition : undefined;
+        window.__spoken = [];
+        window.__cancelled = 0;
+        Object.defineProperty(window, 'speechSynthesis', { value: {
+            getVoices: () => [], speaking: false,
+            speak: u => window.__spoken.push({ text: u.text, lang: u.lang }),
+            cancel: () => { window.__cancelled++; } } });
+    }, recognition);
+}
+
+/**
+ * Fake backend for one 谈 conversation. The listing, the transcript and the replies are
+ * built from the same state, so the sidebar row, conversationCoach and a reopened pane
+ * all agree, like the server. `existing` seeds a conversation already on disk.
+ */
+async function setup(page, { existing = false, recognition = true } = {}) {
+    await fakeSpeech(page, { recognition });
+    const state = { posts: [], started: existing, preview: '🇪🇸 Conversación', history: [], turns: 0 };
+    if (existing) {
+        state.history = [
+            { role: 'user', content: OPENING_INSTRUCTION },
+            { role: 'assistant', content: OPENING, corrections: [] },
+            { role: 'user', content: 'Ayer yo he ido al trabajo en bici' },
+            { role: 'assistant', content: '¡Qué sano! ¿Vas siempre en bici?', corrections: [CORRECTION] },
+        ];
+    }
+    await page.route('**/api/models', route =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify(MODELS_RESPONSE) })
+    );
+    await page.route('**/api/coaches/spanish/topics', route =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify([{ level: 'B1', topics: ['Ser y estar'] }]) })
+    );
+    await page.route('**/api/conversations', route =>
+        route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify(state.started
+                ? [{ conversationId: CONVERSATION_ID, coachType: 'spanish-conversation', preview: state.preview }]
+                : []),
+        })
+    );
+    await page.route(`**/api/conversations/${CONVERSATION_ID}`, route =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify(state.history) })
+    );
+    await page.route('**/api/chat', route => {
+        const body = JSON.parse(route.request().postData());
+        state.posts.push(body);
+        let answer, corrections;
+        if (body.coachType === 'spanish-conversation') {
+            state.started = true;
+            answer = OPENING;
+            corrections = [];
+            state.history.push({ role: 'user', content: OPENING_INSTRUCTION });
+        } else {
+            state.turns++;
+            answer = `Respuesta ${state.turns}. ¿Y qué más?`;
+            corrections = [CORRECTION];
+            state.history.push({ role: 'user', content: body.message });
+            if (state.turns >= 3) state.preview = '🇪🇸 🎤 Trabajo remoto';
+        }
+        state.history.push({ role: 'assistant', content: answer, corrections });
+        return route.fulfill({
+            contentType: 'application/json',
+            body: JSON.stringify({ conversationId: CONVERSATION_ID, answer, corrections }),
+        });
+    });
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+    return state;
+}
+
+const spokenText = page => page.evaluate(() => window.__spoken.map(s => s.text).join(' '));
+const cancelled = page => page.evaluate(() => window.__cancelled);
+const lastRecognition = (page, fn, ...args) =>
+    page.evaluate(([fn, args]) => window.__rec[window.__rec.length - 1][fn](...args), [fn, args]);
+
+async function startConversation(page) {
+    await page.click('button.mode-btn[data-mode="conversation"]');
+    await expect(page.locator('.message.assistant').last()).toContainText(OPENING);
+}
+
+test('conversationGlyph谈_click_startsChatAndSpeaksOpeningInSpanish', async ({ page }) => {
+    const state = await setup(page);
+    await startConversation(page);
+
+    expect(state.posts).toHaveLength(1);
+    expect(state.posts[0]).toMatchObject({ coachType: 'spanish-conversation', message: '' });
+    expect(state.posts[0].topic).toBeUndefined();
+    await expect.poll(() => spokenText(page)).toContain('¿Cómo te ha ido el día?');
+    const langs = await page.evaluate(() => window.__spoken.map(s => s.lang));
+    expect(langs.every(l => l === 'es-ES')).toBe(true);
+    await expect(page.locator('input[name="coach"][value="spanish"]')).toBeChecked();
+    await expect(page.locator('button.mode-btn[data-mode="conversation"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#micButton')).toBeVisible();
+    await expect(page.locator('#speakButton')).toBeVisible();
+});
+
+test('micButton_finalResult_fillsInputWithoutSending', async ({ page }) => {
+    const state = await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+    await lastRecognition(page, 'emit', 'ayer fui al trabajo', true);
+
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui al trabajo');
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+    await page.waitForTimeout(300);
+    expect(state.posts).toHaveLength(1);
+
+    await page.click('#sendButton');
+    await expect.poll(() => state.posts.length).toBe(2);
+    expect(state.posts[1]).toMatchObject({ message: 'ayer fui al trabajo', conversationId: CONVERSATION_ID });
+});
+
+test('micButton_interim_keepsTypedPrefix', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.fill('#chatInput', 'Bueno,');
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'yo creo', false);
+    await expect(page.locator('#chatInput')).toHaveValue('Bueno, yo creo');
+    await lastRecognition(page, 'emit', 'yo creo que sí', true);
+    await expect(page.locator('#chatInput')).toHaveValue('Bueno, yo creo que sí');
+});
+
+test('micButton_permissionDenied_showsComposerError', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'fail', 'not-allowed');
+
+    await expect(page.locator('#composerError')).toHaveText('Micrófono bloqueado: permítelo en los ajustes del sitio');
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+});
+
+test('sendAfterMic_reply_speaksSpokenTextAndShowsCorrectionsCardNotSpoken', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__spoken = []; });
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer yo he ido al trabajo', true);
+    await page.click('#sendButton');
+
+    const reply = page.locator('.message.assistant').last();
+    await expect(reply).toContainText('Respuesta 1.');
+    const card = reply.locator('.corrections-card');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Correcciones de tu mensaje');
+    await expect(card.locator('del')).toHaveText('yo he ido');
+    await expect(card.locator('strong')).toHaveText('fui');
+    await expect(card).toContainText('Con «ayer» se usa el indefinido.');
+
+    await expect.poll(() => spokenText(page)).toContain('Respuesta 1.');
+    const spoken = await spokenText(page);
+    expect(spoken).not.toContain('fui');
+    expect(spoken).not.toContain('indefinido');
+});
+
+test('historyLoad_conversationChat_showsCardsAndDoesNotSpeak', async ({ page }) => {
+    await setup(page, { existing: true });
+
+    await page.click('.conversation-item');
+
+    await expect(page.locator('.message.assistant').last()).toContainText('¿Vas siempre en bici?');
+    await expect(page.locator('.corrections-card')).toHaveCount(1);
+    await expect(page.locator('.corrections-card del')).toHaveText('yo he ido');
+    await page.waitForTimeout(300);
+    expect(await spokenText(page)).toBe('');
+});
+
+test('replayButton_click_speaksThatBubbleAgain', async ({ page }) => {
+    await setup(page, { existing: true });
+    await page.click('.conversation-item');
+    await expect(page.locator('.message.assistant .replay-button')).toHaveCount(2);
+
+    const before = await cancelled(page);
+    await page.locator('.message.assistant').first().locator('.replay-button').click();
+
+    await expect.poll(() => spokenText(page)).toContain('¿Cómo te ha ido el día?');
+    expect(await spokenText(page)).not.toContain('bici');
+    expect(await cancelled(page)).toBeGreaterThan(before);
+});
+
+test('micStart_whileSpeaking_cancelsSpeech', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await expect.poll(() => spokenText(page)).toContain('Hola');
+
+    const before = await cancelled(page);
+    await page.click('#micButton');
+    expect(await cancelled(page)).toBeGreaterThan(before);
+});
+
+test('speakToggle_off_cancelsAndPersistsAcrossReload', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    const speak = page.locator('#speakButton');
+    await expect(speak).toHaveAttribute('aria-pressed', 'true');
+
+    const before = await cancelled(page);
+    await speak.click();
+    await expect(speak).toHaveAttribute('aria-pressed', 'false');
+    expect(await cancelled(page)).toBeGreaterThan(before);
+
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await page.click('.conversation-item');
+    await expect(page.locator('#speakButton')).toHaveAttribute('aria-pressed', 'false');
+
+    await page.fill('#chatInput', 'Muy bien, gracias');
+    await page.click('#sendButton');
+    await expect(page.locator('.message.assistant').last()).toContainText('Respuesta 1.');
+    await page.waitForTimeout(300);
+    expect(await spokenText(page)).toBe('');
+});
+
+test('voiceControls_otherCoachOr語_hidden', async ({ page }) => {
+    await setup(page);
+    await expect(page.locator('#micButton')).toBeHidden();
+    await expect(page.locator('#speakButton')).toBeHidden();
+
+    await startConversation(page);
+    await expect(page.locator('#micButton')).toBeVisible();
+
+    const before = await cancelled(page);
+    await page.click('button.mode-btn[data-mode="language"]');
+    await expect(page.locator('#topicGrid')).toBeVisible();
+    await expect(page.locator('#micButton')).toBeHidden();
+    await expect(page.locator('#speakButton')).toBeHidden();
+    expect(await cancelled(page)).toBeGreaterThan(before);
+
+    await page.click('input[name="coach"][value="none"]');
+    await expect(page.locator('#micButton')).toBeHidden();
+    await expect(page.locator('#speakButton')).toBeHidden();
+});
+
+test('noSpeechRecognition_micHiddenButTypedConversationWorks', async ({ page }) => {
+    const state = await setup(page, { recognition: false });
+    await startConversation(page);
+
+    await expect(page.locator('#micButton')).toBeHidden();
+    await expect(page.locator('#speakButton')).toBeVisible();
+
+    await page.fill('#chatInput', 'Hoy he trabajado mucho');
+    await page.click('#sendButton');
+    await expect(page.locator('.message.assistant').last()).toContainText('Respuesta 1.');
+    expect(state.posts[1]).toMatchObject({ message: 'Hoy he trabajado mucho' });
+    await expect.poll(() => spokenText(page)).toContain('Respuesta 1.');
+});
+
+test('sidebarOpen_conversationChat_selectsEspanolRadioAndGlyph谈', async ({ page }) => {
+    await setup(page, { existing: true });
+
+    const item = page.locator('.conversation-item');
+    await expect(item).toHaveText('🇪🇸 Conversación');
+    await item.click();
+
+    await expect(page.locator('input[name="coach"][value="spanish"]')).toBeChecked();
+    await expect(page.locator('button.mode-btn[data-mode="conversation"]')).toHaveClass(/active/);
+    await expect(page.locator('button.mode-btn[data-mode="language"]')).not.toHaveClass(/active/);
+    await expect(page.locator('#micButton')).toBeVisible();
+});
+
+test('conversationTurn_success_reloadsSidebarShowingNewCaption', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    const item = page.locator('.conversation-item');
+    await expect(item).toHaveText('🇪🇸 Conversación');
+
+    for (let i = 1; i <= 3; i++) {
+        await page.fill('#chatInput', `Turno ${i}`);
+        await page.click('#sendButton');
+        await expect(page.locator('.message.assistant').last()).toContainText(`Respuesta ${i}.`);
+    }
+
+    await expect(item).toHaveText('🇪🇸 🎤 Trabajo remoto');
+});
