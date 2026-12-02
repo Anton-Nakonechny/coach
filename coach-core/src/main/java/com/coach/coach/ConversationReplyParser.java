@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import com.coach.dto.CorrectionItem;
@@ -27,6 +28,9 @@ public final class ConversationReplyParser {
 
     private static final int TOPIC_MAX_WORDS = 2;
     private static final int TOPIC_MAX_CHARS = 30;
+    private static final Set<String> DANGLING_WORDS = Set.of(
+            "a", "al", "con", "de", "del", "en", "el", "la", "los", "las", "un", "una",
+            "y", "e", "o", "u", "por", "para", "sin", "sobre", "entre");
 
     private static final Pattern ARROW = Pattern.compile("\\s*(?:→|->)\\s*");
     private static final Pattern EXPLANATION_SEPARATOR = Pattern.compile("(?:^|\\s+)[-–—]\\s+");
@@ -100,6 +104,9 @@ public final class ConversationReplyParser {
         var words = new ArrayList<>(Arrays.asList(text.split("\\s+")));
         while (words.size() > TOPIC_MAX_WORDS) words.remove(words.size() - 1);
         while (words.size() > 1 && String.join(" ", words).length() > TOPIC_MAX_CHARS)
+            words.remove(words.size() - 1);
+        // The cap can cut "Soledad en casa" to "Soledad en": a caption never ends on a connector.
+        while (words.size() > 1 && DANGLING_WORDS.contains(words.get(words.size() - 1).toLowerCase(Locale.ROOT)))
             words.remove(words.size() - 1);
         var topic = String.join(" ", words);
         if (topic.length() > TOPIC_MAX_CHARS) topic = topic.substring(0, TOPIC_MAX_CHARS);
