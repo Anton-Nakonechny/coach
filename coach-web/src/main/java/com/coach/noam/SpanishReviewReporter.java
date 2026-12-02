@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +33,7 @@ public class SpanishReviewReporter {
         this.noamGateway = noamGateway;
     }
 
-    public void report(List<VerdictItem> items) {
+    public void report(NoamCaller caller, List<VerdictItem> items) {
         Map<String, WordVerdict> byWord = new LinkedHashMap<>();
         for (VerdictItem item : items) {
             for (String rawHint : item.hint().split(",")) {
@@ -52,15 +53,20 @@ public class SpanishReviewReporter {
                 .toList();
         List<String> lexemeIds = noamGateway.createLexemes(drafts);
 
+        List<String> reported = new ArrayList<>();
         for (int i = 0; i < verdicts.size(); i++) {
             String lexemeId = lexemeIds.get(i);
             if (lexemeId == null) continue;
+            WordVerdict verdict = verdicts.get(i);
             try {
-                noamGateway.recordReview(lexemeId, verdicts.get(i).grade());
+                noamGateway.recordReview(caller, lexemeId, verdict.grade());
+                reported.add(verdict.surface() + "=" + verdict.grade());
             } catch (NoamUnavailableException e) {
                 log.warn("Failed to report 語 verdict review for {}: {}", lexemeId, e.toString());
             }
         }
+        log.info("Reported {} 語 review(s) to noam ({} caller): {}",
+                reported.size(), caller.getClass().getSimpleName(), String.join(", ", reported));
     }
 
     private static String worse(String a, String b) {

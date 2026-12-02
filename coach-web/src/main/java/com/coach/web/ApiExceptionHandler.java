@@ -3,6 +3,7 @@ package com.coach.web;
 import com.anthropic.errors.AnthropicException;
 import com.coach.attach.UploadException;
 import com.coach.coach.InvalidRequestException;
+import com.coach.noam.NoamUnauthorizedException;
 import com.coach.noam.NoamUnavailableException;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.http.HttpStatus;
@@ -24,6 +25,8 @@ import java.util.Map;
  * with idiomatic Spring status codes:
  * <ul>
  *   <li>bad request body (Bean Validation, unknown model at deserialization) → 400</li>
+ *   <li>admin route refused → 401 (not signed in) / 403 (not an admin)</li>
+ *   <li>noam rejected the relayed token → 401, so the client refreshes and retries</li>
  *   <li>conversation not found, or an unmapped route → 404</li>
  *   <li>any other failure (e.g. upstream Anthropic error) → 500</li>
  * </ul>
@@ -75,9 +78,19 @@ public class ApiExceptionHandler {
         return body(HttpStatus.BAD_GATEWAY, ex.getMessage());
     }
 
+    @ExceptionHandler(NoamUnauthorizedException.class)
+    public ResponseEntity<Map<String, Object>> handleNoamUnauthorized(NoamUnauthorizedException ex) {
+        return body(HttpStatus.UNAUTHORIZED, ex.getMessage());
+    }
+
     @ExceptionHandler(NoamUnavailableException.class)
     public ResponseEntity<Map<String, Object>> handleNoamUnavailable(NoamUnavailableException ex) {
         return body(HttpStatus.BAD_GATEWAY, ex.getMessage());
+    }
+
+    @ExceptionHandler(AdminAccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleAdminAccess(AdminAccessDeniedException ex) {
+        return body(ex.status(), ex.getMessage());
     }
 
     @ExceptionHandler(ConversationNotFoundException.class)

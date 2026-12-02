@@ -31,7 +31,7 @@ class DocsCacheTest {
 
     private DocsCache cache(Path dir, Duration ttl) {
         var config = new AppConfig(null, 0, null, null, null, null,
-                new AppConfig.Docs(dir.toString(), ttl, 0), null);
+                new AppConfig.Docs(dir.toString(), ttl, 0), null, null);
         return new DocsCache(config);
     }
 

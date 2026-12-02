@@ -47,6 +47,13 @@
                 <scope>import</scope>
             </dependency>
 
+            <!-- Shared Google sign-in client (only coach-web needs it); from ~/agentic/auth via mvn install. -->
+            <dependency>
+                <groupId>com.auth</groupId>
+                <artifactId>auth-client</artifactId>
+                <version>0.1.1</version>
+            </dependency>
+
             <!-- Official Anthropic Java SDK (only coach-web needs it). -->
             <dependency>
                 <groupId>com.anthropic</groupId>

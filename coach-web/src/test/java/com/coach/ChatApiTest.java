@@ -1,5 +1,8 @@
 package com.coach;
 
+import com.auth.client.AuthClient;
+import com.auth.client.AuthUnavailableException;
+import com.auth.client.AuthenticatedUser;
 import com.anthropic.errors.AnthropicIoException;
 import com.coach.anthropic.AnthropicBlock;
 import com.coach.anthropic.ApiMessage;
@@ -15,7 +18,9 @@ import com.coach.anthropic.UploadedFile;
 import com.coach.config.AppConfig;
 import com.coach.docs.DocFetchGateway;
 import com.coach.noam.LexemeDraft;
+import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
+import com.coach.noam.NoamUnauthorizedException;
 import com.coach.noam.NoamUnavailableException;
 import com.coach.store.ConversationStore;
 import com.coach.word.WordPair;
@@ -24,8 +29,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ByteArrayResource;
@@ -57,7 +65,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
@@ -71,6 +81,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -90,6 +101,7 @@ import static org.mockito.Mockito.when;
  * Error bodies are {@code {"message": ...}}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ExtendWith(OutputCaptureExtension.class)
 class ChatApiTest {
 
     static final Path CONV_DIR;
@@ -123,6 +135,9 @@ class ChatApiTest {
         registry.add("coach.noam.base-url", () -> "http://localhost:8080/api/v1");
         registry.add("coach.noam.profile-id", () -> "profile-test-1");
         registry.add("coach.noam.user-id", () -> "user-test-secret");
+        // Turns the auth-client auto-config on (Bearer filter + Optional<AuthenticatedUser>
+        // resolver). Never called: AuthClient itself is the faked boundary below.
+        registry.add("auth.client.base-url", () -> "http://localhost:1");
     }
 
     @LocalServerPort
@@ -142,6 +157,9 @@ class ChatApiTest {
 
     @MockitoBean
     NoamGateway noamGateway;
+
+    @MockitoBean
+    AuthClient authClient;
 
     @Autowired
     ConversationStore store;
@@ -179,6 +197,10 @@ class ChatApiTest {
         }).when(fileUploadGateway).upload(any(), any(), any());
         doAnswer(inv -> { deleted.add(inv.getArgument(0, String.class)); return null; })
                 .when(fileUploadGateway).delete(any());
+        when(authClient.authenticate(TOKEN_U)).thenReturn(Optional.of(
+                new AuthenticatedUser(USER_U, "u@example.com", Set.of(), Optional.empty())));
+        when(authClient.authenticate(TOKEN_V)).thenReturn(Optional.of(
+                new AuthenticatedUser(USER_V, "v@example.com", Set.of(), Optional.empty())));
         wipeDirectory(CONV_DIR);
         wipeDirectory(COACHES_DIR);
     }
@@ -2378,7 +2400,7 @@ class ChatApiTest {
     @Test
     void spanishSystemPromptAsksForVerdictsWhenNoamAvailable() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
 
         postChat(spanishBody("Ser y estar", "caber"));
@@ -2402,7 +2424,7 @@ class ChatApiTest {
     @Test
     void spanishVerdictBlockIsStrippedFromAnswer() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
         String cid = json(postChat(spanishBody("Ser y estar", "caber"))).get("conversationId").asText();
 
@@ -2417,7 +2439,7 @@ class ChatApiTest {
     @Test
     void spanishVerdictBlockIsNotPersisted() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
         String cid = json(postChat(spanishBody("Ser y estar", "caber"))).get("conversationId").asText();
 
@@ -2438,7 +2460,7 @@ class ChatApiTest {
     @Test
     void spanishVerdictsReportReviewsPerWord() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) s1\n(cavar) s2\n(pala) s3");
         String cid = json(postChat(spanishBody("Ser y estar", "caber, cavar, pala")))
                 .get("conversationId").asText();
@@ -2451,15 +2473,41 @@ class ChatApiTest {
                 new LexemeDraft("caber", null),
                 new LexemeDraft("cavar", null),
                 new LexemeDraft("pala", null)));
-        verify(noamGateway).recordReview("lex-caber", "GOOD");
-        verify(noamGateway).recordReview("lex-cavar", "HARD");
-        verify(noamGateway).recordReview("lex-pala", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-caber"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-cavar"), eq("HARD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-pala"), eq("AGAIN"));
+    }
+
+    @Test
+    void spanishVerdictsLogReportedReviews(CapturedOutput output) throws IOException {
+        writeSpanishTopics("Ser y estar");
+        when(noamGateway.isAvailable(any())).thenReturn(true);
+        queueText("(caber) s1\n(cavar) s2");
+        String cid = json(postChat(spanishBody("Ser y estar", "caber, cavar")))
+                .get("conversationId").asText();
+
+        when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-caber", "lex-cavar"));
+        queueText("Corrección.\n\n===EVALUACIÓN===\n(caber) CORRECTO\n(cavar) PARCIAL");
+        postChat(chatBody("Mis traducciones.", "sonnet-4-6", null, cid));
+
+        assertThat(output).contains("Reported 2 語 review(s) to noam (Legacy caller): caber=GOOD, cavar=HARD");
+    }
+
+    @Test
+    void spanishTurnLogsWhenNoamUnavailable(CapturedOutput output) throws IOException {
+        writeSpanishTopics("Ser y estar");
+        // Default mock: isAvailable() is false.
+        queueText("(caber) Only this matches.");
+
+        postChat(spanishBody("Ser y estar", "caber"));
+
+        assertThat(output).contains("noam unavailable; 語 verdicts off for this turn");
     }
 
     @Test
     void spanishMultiWordHintReportsEachWord() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(cavar, pala) s1");
         String cid = json(postChat(spanishBody("Ser y estar", "cavar, pala"))).get("conversationId").asText();
 
@@ -2470,14 +2518,14 @@ class ChatApiTest {
         verify(noamGateway).createLexemes(List.of(
                 new LexemeDraft("cavar", null),
                 new LexemeDraft("pala", null)));
-        verify(noamGateway).recordReview("lex-cavar", "AGAIN");
-        verify(noamGateway).recordReview("lex-pala", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-cavar"), eq("AGAIN"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-pala"), eq("AGAIN"));
     }
 
     @Test
     void spanishRepeatedWordReportsWorstGradeOnce() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) s1\n(caber) s2");
         String cid = json(postChat(spanishBody("Ser y estar", "caber, caber"))).get("conversationId").asText();
 
@@ -2486,14 +2534,14 @@ class ChatApiTest {
         postChat(chatBody("Mis traducciones.", "sonnet-4-6", null, cid));
 
         verify(noamGateway).createLexemes(List.of(new LexemeDraft("caber", null)));
-        verify(noamGateway, times(1)).recordReview(any(), any());
-        verify(noamGateway).recordReview("lex-caber", "AGAIN");
+        verify(noamGateway, times(1)).recordReview(any(), any(), any());
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-caber"), eq("AGAIN"));
     }
 
     @Test
     void spanishUnknownVerdictTokenIsIgnoredButStripped() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) s1\n(pala) s2");
         String cid = json(postChat(spanishBody("Ser y estar", "caber, pala"))).get("conversationId").asText();
 
@@ -2503,7 +2551,7 @@ class ChatApiTest {
 
         assertThat(resp.get("answer").asText()).doesNotContain("===EVALUACIÓN===");
         verify(noamGateway).createLexemes(List.of(new LexemeDraft("caber", null)));
-        verify(noamGateway).recordReview("lex-caber", "GOOD");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-caber"), eq("GOOD"));
     }
 
     @Test
@@ -2519,13 +2567,13 @@ class ChatApiTest {
 
         assertThat(resp.get("answer").asText()).isEqualTo(stray);
         verify(noamGateway, never()).createLexemes(any());
-        verify(noamGateway, never()).recordReview(any(), any());
+        verify(noamGateway, never()).recordReview(any(), any(), any());
     }
 
     @Test
     void spanishSentenceListStillParsesIntoCards() throws IOException {
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) I'm surprised.\n(pala) It's a shame.");
 
         JsonNode resp = json(postChat(spanishBody("Ser y estar", "caber, pala")));
@@ -2542,7 +2590,7 @@ class ChatApiTest {
         // content into a message with zero content blocks, which the Anthropic API rejects
         // on every later turn, permanently bricking the conversation.
         writeSpanishTopics("Ser y estar");
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         queueText("(caber) Only this matches.");
         String cid = json(postChat(spanishBody("Ser y estar", "caber"))).get("conversationId").asText();
 
@@ -3434,9 +3482,9 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway).recordReview("lex-good", "GOOD");
-        verify(noamGateway).recordReview("lex-hard", "HARD");
-        verify(noamGateway).recordReview("lex-again", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-good"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-hard"), eq("HARD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-again"), eq("AGAIN"));
     }
 
     @Test
@@ -3457,12 +3505,12 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway, never()).recordReview(any(), any());
+        verify(noamGateway, never()).recordReview(any(), any(), any());
     }
 
     @Test
     void wordTranslateRegistersLexemesWhenNoamAvailable() {
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-1", "lex-2"));
         queueText("(caber) to fit\n(pala) shovel");
 
@@ -3476,7 +3524,7 @@ class ChatApiTest {
 
     @Test
     void wordCheckReportsReviewsForHandTypedSet() {
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-good", "lex-hard", "lex-again"));
         queueText("(caber) to fit\n(pala) shovel\n(cráneo) skull");
 
@@ -3501,9 +3549,9 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway).recordReview("lex-good", "GOOD");
-        verify(noamGateway).recordReview("lex-hard", "HARD");
-        verify(noamGateway).recordReview("lex-again", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-good"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-hard"), eq("HARD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-again"), eq("AGAIN"));
     }
 
     @Test
@@ -3517,12 +3565,12 @@ class ChatApiTest {
         JsonNode node = json(resp);
         assertThat(node.get("items")).hasSize(2);
         verify(noamGateway, never()).createLexemes(any());
-        verify(noamGateway, never()).recordReview(any(), any());
+        verify(noamGateway, never()).recordReview(any(), any(), any());
     }
 
     @Test
     void wordCheckSkipsWordWhoseLexemeIdIsNull() {
-        when(noamGateway.isAvailable()).thenReturn(true);
+        when(noamGateway.isAvailable(any())).thenReturn(true);
         when(noamGateway.createLexemes(any())).thenReturn(Arrays.asList("lex-1", null));
         queueText("(caber) to fit\n(pala) shovel");
 
@@ -3539,7 +3587,7 @@ class ChatApiTest {
         var resp = postCheck(checkBody);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
-        verify(noamGateway, times(1)).recordReview(any(), any());
+        verify(noamGateway, times(1)).recordReview(any(), any(), any());
     }
 
     @Test
@@ -3556,7 +3604,7 @@ class ChatApiTest {
     @Test
     void checkStillGradesWhenNoamIsDown() {
         doThrow(new NoamUnavailableException("noam is down"))
-                .when(noamGateway).recordReview(any(), any());
+                .when(noamGateway).recordReview(any(), any(), any());
         List<Map<String, Object>> items = List.of(
                 Map.of("lexemeId", "lex-1", "spanish", "caber", "english", "to fit"),
                 Map.of("lexemeId", "lex-2", "spanish", "pala", "english", "shovel"));
@@ -3582,8 +3630,8 @@ class ChatApiTest {
         assertThat(resultByEnglish.get("to fit").get("correct").asBoolean()).isTrue();
         assertThat(resultByEnglish.get("shovel").get("correct").asBoolean()).isFalse();
         // The outage is swallowed per word, so a failure on one does not skip the rest.
-        verify(noamGateway).recordReview("lex-1", "GOOD");
-        verify(noamGateway).recordReview("lex-2", "AGAIN");
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-1"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq("lex-2"), eq("AGAIN"));
     }
 
     @Test
@@ -3762,7 +3810,7 @@ class ChatApiTest {
         var response = rest.postForEntity(url("/api/noam/lexeme-states"), body, String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
-        verify(noamGateway).setLexemeStates(List.of("id1", "id2"), "KNOWN");
+        verify(noamGateway).setLexemeStates(eq(LEGACY), eq(List.of("id1", "id2")), eq("KNOWN"));
     }
 
     @Test
@@ -3803,7 +3851,7 @@ class ChatApiTest {
     @Test
     void lexemeStatesReportsNoamDownAs502() {
         doThrow(new NoamUnavailableException("noam is down"))
-                .when(noamGateway).setLexemeStates(any(), any());
+                .when(noamGateway).setLexemeStates(any(), any(), any());
         Map<String, Object> body = new HashMap<>();
         body.put("lexemeIds", List.of("id1"));
         body.put("state", "KNOWN");
@@ -3812,6 +3860,520 @@ class ChatApiTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
         assertThat(json(response).get("message").asText()).isNotBlank();
+    }
+
+    @Test
+    void lexemeStates_noamRejectsRelayedToken_returns401SoTheClientRefreshes() {
+        doThrow(new NoamUnauthorizedException("noam rejected the session"))
+                .when(noamGateway).setLexemeStates(any(), any(), any());
+        Map<String, Object> body = new HashMap<>();
+        body.put("lexemeIds", List.of("id1"));
+        body.put("state", "KNOWN");
+
+        var response = exchangeAs(TOKEN_U, HttpMethod.POST, "/api/noam/lexeme-states", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(json(response).get("message").asText()).isNotBlank();
+    }
+
+    // ----------------------------------------------------------------------- //
+    // Signed-in users: per-user folders (Bearer token → users/<uuid>/)
+    // ----------------------------------------------------------------------- //
+
+    static final UUID USER_U = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    static final UUID USER_V = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    static final NoamCaller LEGACY = new NoamCaller.Legacy();
+    static final String TOKEN_U = "tok-u";
+    static final String TOKEN_V = "tok-v";
+
+    private ResponseEntity<String> exchangeAs(String token, HttpMethod method, String path, Object body) {
+        var headers = new HttpHeaders();
+        if (token != null) headers.setBearerAuth(token);
+        return rest.exchange(url(path), method, new HttpEntity<>(body, headers), String.class);
+    }
+
+    private ResponseEntity<String> postChatAs(String token, Map<String, Object> body) {
+        return exchangeAs(token, HttpMethod.POST, "/api/chat", body);
+    }
+
+    /** Start a plain chat as {@code token} (null = anonymous) and return its conversation id. */
+    private String startChatAs(String token, String message) {
+        var resp = postChatAs(token, chatBody(message, "opus-4-8", null, null));
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return json(resp).get("conversationId").asText();
+    }
+
+    private static Path userDir(UUID id) {
+        return CONV_DIR.resolve("users").resolve(id.toString());
+    }
+
+    private static List<String> fileNames(Path dir) throws IOException {
+        if (!Files.exists(dir)) return List.of();
+        try (var paths = Files.list(dir)) {
+            return paths.map(p -> p.getFileName().toString()).toList();
+        }
+    }
+
+    @Test
+    void noamLexemeStates_withBearer_callsGatewayWithTokenCaller() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("lexemeIds", List.of("id1"));
+        body.put("state", "KNOWN");
+
+        var response = exchangeAs(TOKEN_U, HttpMethod.POST, "/api/noam/lexeme-states", body);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        verify(noamGateway).setLexemeStates(eq(new NoamCaller.Token(TOKEN_U)), eq(List.of("id1")), eq("KNOWN"));
+    }
+
+    @Test
+    void wordCheck_withBearer_reportsReviewsWithTokenCaller() {
+        var seedResp = json(postSeed(Map.of("items", List.of(
+                Map.of("lexemeId", "lex-1", "spanish", "caber", "english", "to fit")))));
+        Map<String, Object> checkBody = new HashMap<>();
+        checkBody.put("setId", seedResp.get("setId").asText());
+        checkBody.put("answers", List.of("caber"));
+        checkBody.put("hintsUsed", List.of(false));
+
+        var response = exchangeAs(TOKEN_U, HttpMethod.POST, "/api/spanish/words/check", checkBody);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(noamGateway).recordReview(eq(new NoamCaller.Token(TOKEN_U)), eq("lex-1"), eq("GOOD"));
+    }
+
+    @Test
+    void spanishVerdicts_withBearer_reportReviewsWithTokenCaller() throws IOException {
+        writeSpanishTopics("Ser y estar");
+        when(noamGateway.isAvailable(any())).thenReturn(true);
+        queueText("(caber) s1");
+        String cid = json(postChatAs(TOKEN_U, spanishBody("Ser y estar", "caber")))
+                .get("conversationId").asText();
+
+        when(noamGateway.createLexemes(any())).thenReturn(List.of("lex-caber"));
+        queueText("Corrección.\n\n===EVALUACIÓN===\n(caber) CORRECTO");
+        postChatAs(TOKEN_U, chatBody("Mis traducciones.", "sonnet-4-6", null, cid));
+
+        verify(noamGateway, times(2)).isAvailable(new NoamCaller.Token(TOKEN_U));
+        verify(noamGateway).recordReview(eq(new NoamCaller.Token(TOKEN_U)), eq("lex-caber"), eq("GOOD"));
+    }
+
+    @Test
+    void chat_withBearer_persistsUnderUserDir() throws IOException {
+        String cid = startChatAs(TOKEN_U, "hola");
+
+        assertThat(Files.readAllLines(userDir(USER_U).resolve(cid + ".jsonl"))).hasSize(2);
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".jsonl"))).isFalse();
+    }
+
+    @Test
+    void chat_noBearer_persistsInLegacyRoot() throws IOException {
+        String cid = startChatAs(null, "hola");
+
+        assertThat(Files.readAllLines(CONV_DIR.resolve(cid + ".jsonl"))).hasSize(2);
+        assertThat(Files.exists(CONV_DIR.resolve("users"))).isFalse();
+    }
+
+    @Test
+    void chat_invalidBearer_returns401() {
+        var resp = postChatAs("tok-expired", chatBody("hola", "opus-4-8", null, null));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(json(resp).get("message").asText()).isEqualTo("Session expired");
+        assertThat(gatewayCalls).isEmpty();
+        assertThat(CONV_DIR.toFile().list()).isEmpty();
+    }
+
+    @Test
+    void chat_authServiceDown_returns503() {
+        when(authClient.authenticate("tok-down")).thenThrow(new AuthUnavailableException("down"));
+
+        var resp = postChatAs("tok-down", chatBody("hola", "opus-4-8", null, null));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(gatewayCalls).isEmpty();
+    }
+
+    @Test
+    void chat_firstAuthenticatedTurn_writesUserJsonSnapshot() throws IOException {
+        startChatAs(TOKEN_U, "hola");
+
+        var snapshot = mapper.readTree(Files.readString(userDir(USER_U).resolve("user.json")));
+        assertThat(snapshot.get("userId").asText()).isEqualTo(USER_U.toString());
+        assertThat(snapshot.get("email").asText()).isEqualTo("u@example.com");
+        assertThat(Instant.parse(snapshot.get("lastSeenAt").asText())).isBeforeOrEqualTo(Instant.now());
+    }
+
+    @Test
+    void chat_emailChanged_rewritesUserJsonSnapshot() throws IOException {
+        startChatAs(TOKEN_U, "hola");
+        when(authClient.authenticate("tok-u-renamed")).thenReturn(Optional.of(
+                new AuthenticatedUser(USER_U, "renamed@example.com", Set.of(), Optional.empty())));
+
+        startChatAs("tok-u-renamed", "otra");
+
+        var snapshot = mapper.readTree(Files.readString(userDir(USER_U).resolve("user.json")));
+        assertThat(snapshot.get("email").asText()).isEqualTo("renamed@example.com");
+    }
+
+    @Test
+    void plainChat_withBearer_createsNoMetaSidecar() throws IOException {
+        String cid = startChatAs(TOKEN_U, "hola");
+
+        assertThat(fileNames(userDir(USER_U))).containsExactlyInAnyOrder(cid + ".jsonl", "user.json");
+    }
+
+    @Test
+    void coachTopicChat_withBearer_writesSidecarIntoUserDir() throws IOException {
+        writeClaudePrompt("1.1 Agentic loops.md", "content");
+
+        var resp = postChatAs(TOKEN_U, claudeBody("1.1 Agentic loops"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String cid = json(resp).get("conversationId").asText();
+        assertThat(Files.exists(userDir(USER_U).resolve(cid + ".meta.json"))).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".meta.json"))).isFalse();
+        var items = json(exchangeAs(TOKEN_U, HttpMethod.GET, "/api/conversations", null));
+        assertThat(items.get(0).get("coachType").asText()).isEqualTo("claude-architect");
+    }
+
+    @Test
+    void chat_continueOwnConversation_resendsHistoryFromUserDir() throws IOException {
+        String cid = startChatAs(TOKEN_U, "q1");
+
+        var resp = postChatAs(TOKEN_U, chatBody("q2", "opus-4-8", null, cid));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(Files.readAllLines(userDir(USER_U).resolve(cid + ".jsonl"))).hasSize(4);
+        assertThat(roles(gatewayCalls.get(1))).containsExactly("user", "assistant", "user");
+    }
+
+    @Test
+    void chat_continueWithOtherUsersConversationId_returns404() throws IOException {
+        String cid = startChatAs(TOKEN_V, "private");
+
+        var resp = postChatAs(TOKEN_U, chatBody("peek", "opus-4-8", null, cid));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(json(resp).get("message").asText()).isNotBlank();
+        assertThat(gatewayCalls).hasSize(1);
+        assertThat(Files.exists(userDir(USER_U).resolve(cid + ".jsonl"))).isFalse();
+        assertThat(Files.readAllLines(userDir(USER_V).resolve(cid + ".jsonl"))).hasSize(2);
+    }
+
+    @Test
+    void chat_noBearerUnknownConversationId_staysLenientInLegacy() throws IOException {
+        var resp = postChat(chatBody("hola", "opus-4-8", null, "abcdef0123456789abcdef0123456789"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(Files.readAllLines(CONV_DIR.resolve("abcdef0123456789abcdef0123456789.jsonl"))).hasSize(2);
+    }
+
+    @Test
+    void chat_sameTurnIdFromDifferentUser_doesNotReplayOtherUsersAnswer() throws IOException {
+        queueText("for u");
+        queueText("for v");
+        Map<String, Object> body = chatBody("hola", "sonnet-4-6", null, null);
+        body.put("clientTurnId", "same-turn");
+
+        var first = json(postChatAs(TOKEN_U, body));
+        var second = json(postChatAs(TOKEN_V, body));
+
+        assertThat(second.get("answer").asText()).isEqualTo("for v");
+        String vCid = second.get("conversationId").asText();
+        assertThat(vCid).isNotEqualTo(first.get("conversationId").asText());
+        assertThat(Files.readAllLines(userDir(USER_V).resolve(vCid + ".jsonl"))).hasSize(2);
+        assertThat(gatewayCalls).hasSize(2);
+    }
+
+    @Test
+    void chat_replayedTurnWithBearer_isAnsweredOnce() throws IOException {
+        queueText("first answer");
+        Map<String, Object> body = chatBody("hola", "sonnet-4-6", null, null);
+        body.put("clientTurnId", "user-replayed-turn");
+
+        String cid = json(postChatAs(TOKEN_U, body)).get("conversationId").asText();
+        var replay = json(postChatAs(TOKEN_U, body));
+
+        assertThat(replay.get("conversationId").asText()).isEqualTo(cid);
+        assertThat(replay.get("answer").asText()).isEqualTo("first answer");
+        assertThat(gatewayCalls).hasSize(1);
+    }
+
+    @Test
+    void listConversations_withBearer_returnsOnlyOwn() {
+        startChatAs(TOKEN_U, "u question");
+        startChatAs(TOKEN_V, "v question");
+        startChatAs(null, "legacy question");
+
+        var items = json(exchangeAs(TOKEN_U, HttpMethod.GET, "/api/conversations", null));
+
+        assertThat(items.findValuesAsText("preview")).containsExactly("u question");
+    }
+
+    @Test
+    void listConversations_noBearer_excludesUserDirs() {
+        startChatAs(TOKEN_U, "u question");
+        startChatAs(null, "legacy question");
+
+        var items = json(rest.getForEntity(url("/api/conversations"), String.class));
+
+        assertThat(items.findValuesAsText("preview")).containsExactly("legacy question");
+    }
+
+    @Test
+    void getConversation_withBearer_returnsOwnMessages() {
+        String cid = startChatAs(TOKEN_U, "mine");
+
+        var resp = exchangeAs(TOKEN_U, HttpMethod.GET, "/api/conversations/" + cid, null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp).findValuesAsText("role")).containsExactly("user", "assistant");
+    }
+
+    @Test
+    void getConversation_otherUsersId_returns404() {
+        String cid = startChatAs(TOKEN_V, "private");
+
+        assertThat(exchangeAs(TOKEN_U, HttpMethod.GET, "/api/conversations/" + cid, null).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(rest.getForEntity(url("/api/conversations/" + cid), String.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void deleteConversation_otherUsersId_returns404AndKeepsFile() {
+        String cid = startChatAs(TOKEN_V, "private");
+
+        var resp = exchangeAs(TOKEN_U, HttpMethod.DELETE, "/api/conversations/" + cid, null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(Files.exists(userDir(USER_V).resolve(cid + ".jsonl"))).isTrue();
+    }
+
+    @Test
+    void deleteConversation_withBearer_archivesIntoUserArchive() {
+        String cid = startChatAs(TOKEN_U, "mine");
+
+        var resp = exchangeAs(TOKEN_U, HttpMethod.DELETE, "/api/conversations/" + cid, null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp).get("conversationId").asText()).isEqualTo(cid);
+        assertThat(Files.exists(userDir(USER_U).resolve(cid + ".jsonl"))).isFalse();
+        assertThat(Files.exists(userDir(USER_U).resolve("archive").resolve(cid + ".jsonl.gz"))).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve("archive"))).isFalse();
+    }
+
+    @Test
+    void deleteAllConversations_withBearer_archivesOnlyOwnIntoUserArchive() throws IOException {
+        startChatAs(TOKEN_U, "u1");
+        startChatAs(TOKEN_U, "u2");
+        String vCid = startChatAs(TOKEN_V, "v1");
+        String legacyCid = startChatAs(null, "legacy");
+
+        var resp = exchangeAs(TOKEN_U, HttpMethod.DELETE, "/api/conversations", null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp).get("count").asInt()).isEqualTo(2);
+        assertThat(fileNames(userDir(USER_U).resolve("archive")))
+                .singleElement().satisfies(name -> assertThat(name).startsWith("all-").endsWith(".zip"));
+        assertThat(fileNames(userDir(USER_U)).stream().filter(n -> n.endsWith(".jsonl"))).isEmpty();
+        assertThat(Files.exists(userDir(USER_V).resolve(vCid + ".jsonl"))).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve(legacyCid + ".jsonl"))).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve("archive"))).isFalse();
+    }
+
+    @Test
+    void deleteAllConversations_noBearer_leavesUserDirsUntouched() throws IOException {
+        String uCid = startChatAs(TOKEN_U, "u1");
+        startChatAs(null, "legacy");
+
+        var resp = rest.exchange(url("/api/conversations"), HttpMethod.DELETE, null, String.class);
+
+        assertThat(json(resp).get("count").asInt()).isEqualTo(1);
+        assertThat(Files.exists(userDir(USER_U).resolve(uCid + ".jsonl"))).isTrue();
+        assertThat(Files.exists(userDir(USER_U).resolve("archive"))).isFalse();
+        try (ZipFile zf = new ZipFile(CONV_DIR.resolve("archive").resolve(fileNames(CONV_DIR.resolve("archive")).get(0)).toFile())) {
+            assertThat(zf.stream().map(ZipEntry::getName).toList()).noneMatch(n -> n.contains(uCid));
+        }
+    }
+
+    // ----------------------------------------------------------------------- //
+    // Admin routes (/api/admin/**), coach.admin.anonymous-access=true (default).
+    // The locked mode lives in AdminLockedApiTest (it needs its own context).
+    // ----------------------------------------------------------------------- //
+
+    private JsonNode adminGet(String path) {
+        var resp = rest.getForEntity(url(path), String.class);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return json(resp);
+    }
+
+    private static Map<String, JsonNode> byConversationId(JsonNode items) {
+        Map<String, JsonNode> out = new HashMap<>();
+        items.forEach(item -> out.put(item.get("conversationId").asText(), item));
+        return out;
+    }
+
+    @Test
+    void adminListConversations_anonymousAccessEnabled_returnsAllOwnersWithEmails() {
+        String uCid = startChatAs(TOKEN_U, "u question");
+        String vCid = startChatAs(TOKEN_V, "v question");
+        String legacyCid = startChatAs(null, "legacy question");
+
+        var items = byConversationId(adminGet("/api/admin/conversations"));
+
+        assertThat(items).containsOnlyKeys(uCid, vCid, legacyCid);
+        assertThat(items.get(uCid).get("ownerId").asText()).isEqualTo(USER_U.toString());
+        assertThat(items.get(uCid).get("ownerEmail").asText()).isEqualTo("u@example.com");
+        assertThat(items.get(uCid).get("preview").asText()).isEqualTo("u question");
+        assertThat(items.get(vCid).get("ownerEmail").asText()).isEqualTo("v@example.com");
+        assertThat(items.get(legacyCid).get("ownerId").isNull()).isTrue();
+        assertThat(items.get(legacyCid).get("ownerEmail").isNull()).isTrue();
+        assertThat(items.get(legacyCid).get("coachType").isNull()).isTrue();
+        assertThat(Instant.parse(items.get(legacyCid).get("updatedAt").asText())).isBeforeOrEqualTo(Instant.now());
+    }
+
+    @Test
+    void adminListConversations_newestFirstAcrossOwners() throws IOException {
+        var now = Instant.now();
+        Files.setLastModifiedTime(userDir(USER_U).resolve(startChatAs(TOKEN_U, "oldest") + ".jsonl"),
+                FileTime.from(now.minusSeconds(30)));
+        Files.setLastModifiedTime(CONV_DIR.resolve(startChatAs(null, "middle") + ".jsonl"),
+                FileTime.from(now.minusSeconds(20)));
+        Files.setLastModifiedTime(userDir(USER_V).resolve(startChatAs(TOKEN_V, "newest") + ".jsonl"),
+                FileTime.from(now.minusSeconds(10)));
+
+        var items = adminGet("/api/admin/conversations");
+
+        assertThat(items.findValuesAsText("preview")).containsExactly("newest", "middle", "oldest");
+    }
+
+    @Test
+    void adminListConversations_withNonAdminBearer_anonymousAccessEnabled_returnsAll() {
+        startChatAs(TOKEN_V, "v question");
+        startChatAs(null, "legacy question");
+
+        var resp = exchangeAs(TOKEN_U, HttpMethod.GET, "/api/admin/conversations", null);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp)).hasSize(2);
+    }
+
+    @Test
+    void adminListConversations_filterByUserId_returnsOnlyThatUser() {
+        String uCid = startChatAs(TOKEN_U, "u question");
+        startChatAs(TOKEN_V, "v question");
+        startChatAs(null, "legacy question");
+
+        var items = adminGet("/api/admin/conversations?userId=" + USER_U);
+
+        assertThat(items.findValuesAsText("conversationId")).containsExactly(uCid);
+        assertThat(items.get(0).get("ownerEmail").asText()).isEqualTo("u@example.com");
+    }
+
+    @Test
+    void adminListConversations_legacyFilter_returnsUnownedOnly() {
+        startChatAs(TOKEN_U, "u question");
+        String legacyCid = startChatAs(null, "legacy question");
+
+        var items = adminGet("/api/admin/conversations?legacy=true");
+
+        assertThat(items.findValuesAsText("conversationId")).containsExactly(legacyCid);
+    }
+
+    @Test
+    void adminListConversations_legacyFalse_returnsOwnedOnly() {
+        String uCid = startChatAs(TOKEN_U, "u question");
+        startChatAs(null, "legacy question");
+
+        var items = adminGet("/api/admin/conversations?legacy=false");
+
+        assertThat(items.findValuesAsText("conversationId")).containsExactly(uCid);
+    }
+
+    @Test
+    void adminListConversations_malformedUserId_returns400() {
+        var resp = rest.getForEntity(url("/api/admin/conversations?userId=../etc"), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(json(resp).get("message").asText()).isNotBlank();
+    }
+
+    @Test
+    void adminListConversations_unknownUserId_returns404() {
+        var resp = rest.getForEntity(url("/api/admin/conversations?userId=" + USER_V), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void adminListUsers_returnsEmailsAndCounts() {
+        startChatAs(TOKEN_U, "u1");
+        startChatAs(TOKEN_U, "u2");
+        startChatAs(TOKEN_V, "v1");
+        startChatAs(null, "legacy");
+
+        var users = adminGet("/api/admin/users");
+
+        assertThat(users).hasSize(2);
+        Map<String, JsonNode> byId = new HashMap<>();
+        users.forEach(u -> byId.put(u.get("userId").asText(), u));
+        assertThat(byId.get(USER_U.toString()).get("email").asText()).isEqualTo("u@example.com");
+        assertThat(byId.get(USER_U.toString()).get("conversationCount").asInt()).isEqualTo(2);
+        assertThat(byId.get(USER_V.toString()).get("conversationCount").asInt()).isEqualTo(1);
+        assertThat(Instant.parse(byId.get(USER_V.toString()).get("lastSeenAt").asText()))
+                .isBeforeOrEqualTo(Instant.now());
+    }
+
+    @Test
+    void adminGetConversation_returnsMessages() {
+        String cid = startChatAs(TOKEN_V, "v question");
+
+        var messages = adminGet("/api/admin/users/" + USER_V + "/conversations/" + cid);
+
+        assertThat(messages.findValuesAsText("role")).containsExactly("user", "assistant");
+        assertThat(messages.get(0).get("content").asText()).isEqualTo("v question");
+    }
+
+    @Test
+    void adminGetConversation_wrongOwner_returns404() {
+        String cid = startChatAs(TOKEN_V, "v question");
+
+        var resp = rest.getForEntity(url("/api/admin/users/" + USER_U + "/conversations/" + cid), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void adminGetConversation_malformedUserId_returns400() {
+        var resp = rest.getForEntity(url("/api/admin/users/not-a-uuid/conversations/abc"), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(json(resp).get("message").asText()).isNotBlank();
+    }
+
+    @Test
+    void adminDeleteConversation_archivesIntoOwnersArchive() {
+        String cid = startChatAs(TOKEN_V, "v question");
+
+        var resp = rest.exchange(url("/api/admin/users/" + USER_V + "/conversations/" + cid),
+                HttpMethod.DELETE, null, String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp).get("status").asText()).isEqualTo("archived");
+        assertThat(json(resp).get("conversationId").asText()).isEqualTo(cid);
+        assertThat(Files.exists(userDir(USER_V).resolve(cid + ".jsonl"))).isFalse();
+        assertThat(Files.exists(userDir(USER_V).resolve("archive").resolve(cid + ".jsonl.gz"))).isTrue();
+    }
+
+    @Test
+    void adminDeleteConversation_unknownId_returns404() {
+        startChatAs(TOKEN_V, "v question");
+
+        var resp = rest.exchange(url("/api/admin/users/" + USER_V + "/conversations/deadbeef"),
+                HttpMethod.DELETE, null, String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     private void restoreGatewayAnswer() {

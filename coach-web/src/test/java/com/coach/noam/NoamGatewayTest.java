@@ -36,7 +36,10 @@ class NoamGatewayTest {
     private NoamGateway gateway;
     private final List<RecordedRequest> requests = new CopyOnWriteArrayList<>();
 
-    private record RecordedRequest(String method, String path, String query, JsonNode body) { }
+    private static final NoamCaller LEGACY = new NoamCaller.Legacy();
+    private static final NoamCaller TOKEN = new NoamCaller.Token("t");
+
+    private record RecordedRequest(String method, String path, String query, JsonNode body, String authorization) { }
 
     @BeforeEach
     void startServer() throws IOException {
@@ -44,7 +47,7 @@ class NoamGatewayTest {
         port = server.getAddress().getPort();
         server.start();
         var config = new AppConfig(null, 0, null, null, null, null, null,
-                new AppConfig.Noam("http://localhost:" + port, "profile-1", "user-1"));
+                new AppConfig.Noam("http://localhost:" + port, "profile-1", "user-1"), null);
         gateway = new NoamGateway(config, mapper);
     }
 
@@ -67,14 +70,15 @@ class NoamGatewayTest {
             byte[] requestBytes = exchange.getRequestBody().readAllBytes();
             JsonNode node = requestBytes.length == 0 ? null : mapper.readTree(requestBytes);
             requests.add(new RecordedRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-                    exchange.getRequestURI().getQuery(), node));
+                    exchange.getRequestURI().getQuery(), node,
+                    exchange.getRequestHeaders().getFirst("Authorization")));
             respond(exchange, status, responseBody);
         });
     }
 
     private NoamGateway gatewayWith(String baseUrl, String userId) {
         var config = new AppConfig(null, 0, null, null, null, null, null,
-                new AppConfig.Noam(baseUrl, "profile-1", userId));
+                new AppConfig.Noam(baseUrl, "profile-1", userId), null);
         return new NoamGateway(config, mapper);
     }
 
@@ -82,7 +86,7 @@ class NoamGatewayTest {
     void setLexemeStatesSendsPutWithLexemeIdsStateAndManualBulkSource() {
         recordAndRespond("/users/user-1/lexeme-states", 200, "{\"updated\":2}");
 
-        gateway.setLexemeStates(List.of("id1", "id2"), "KNOWN");
+        gateway.setLexemeStates(LEGACY, List.of("id1", "id2"), "KNOWN");
 
         assertThat(requests).hasSize(1);
         var req = requests.get(0);
@@ -98,7 +102,7 @@ class NoamGatewayTest {
         recordAndRespond("/users/user-1/lexeme-states", 200, "{\"updated\":1}");
         List<String> ids = IntStream.range(0, 601).mapToObj(i -> "id" + i).collect(Collectors.toCollection(ArrayList::new));
 
-        gateway.setLexemeStates(ids, "IGNORED");
+        gateway.setLexemeStates(LEGACY, ids, "IGNORED");
 
         assertThat(requests).hasSize(2);
         assertThat(requests.get(0).body().get("lexemeIds")).hasSize(500);
@@ -110,7 +114,7 @@ class NoamGatewayTest {
 
     @Test
     void setLexemeStatesWithEmptyListIsANoOp() {
-        gateway.setLexemeStates(List.of(), "KNOWN");
+        gateway.setLexemeStates(LEGACY, List.of(), "KNOWN");
 
         assertThat(requests).isEmpty();
     }
@@ -119,7 +123,7 @@ class NoamGatewayTest {
     void recordReviewSendsPostWithLexemeIdGradeAndExamSource() {
         recordAndRespond("/users/user-1/reviews", 200, "{\"lexemeId\":\"id1\"}");
 
-        gateway.recordReview("id1", "GOOD");
+        gateway.recordReview(LEGACY, "id1", "GOOD");
 
         assertThat(requests).hasSize(1);
         var req = requests.get(0);
@@ -131,10 +135,137 @@ class NoamGatewayTest {
     }
 
     @Test
+    void setLexemeStates_tokenCaller_putsToMeWithBearerHeader() {
+        recordAndRespond("/me/lexeme-states", 200, "{\"updated\":1}");
+
+        gateway.setLexemeStates(TOKEN, List.of("id1"), "KNOWN");
+
+        assertThat(requests).hasSize(1);
+        var req = requests.get(0);
+        assertThat(req.method()).isEqualTo("PUT");
+        assertThat(req.path()).isEqualTo("/me/lexeme-states");
+        assertThat(req.authorization()).isEqualTo("Bearer t");
+        assertThat(req.body().get("state").asText()).isEqualTo("KNOWN");
+    }
+
+    @Test
+    void recordReview_tokenCaller_postsToMeReviewsWithBearerHeader() {
+        recordAndRespond("/me/reviews", 200, "{\"lexemeId\":\"id1\"}");
+
+        gateway.recordReview(TOKEN, "id1", "GOOD");
+
+        assertThat(requests).hasSize(1);
+        var req = requests.get(0);
+        assertThat(req.method()).isEqualTo("POST");
+        assertThat(req.path()).isEqualTo("/me/reviews");
+        assertThat(req.authorization()).isEqualTo("Bearer t");
+        assertThat(req.body().get("grade").asText()).isEqualTo("GOOD");
+    }
+
+    @Test
+    void legacyCaller_sendsNoAuthorizationHeader() {
+        recordAndRespond("/users/user-1/reviews", 200, "{}");
+
+        gateway.recordReview(LEGACY, "id1", "GOOD");
+
+        assertThat(requests.get(0).authorization()).isNull();
+    }
+
+    @Test
+    void recordReview_tokenCallerRejectedWith401_throwsNoamUnauthorizedException() {
+        recordAndRespond("/me/reviews", 401, "bad token");
+
+        assertThatThrownBy(() -> gateway.recordReview(TOKEN, "id1", "GOOD"))
+                .isInstanceOf(NoamUnauthorizedException.class);
+    }
+
+    @Test
+    void setLexemeStates_tokenCallerRejectedWith401_throwsNoamUnauthorizedException() {
+        recordAndRespond("/me/lexeme-states", 401, "bad token");
+
+        assertThatThrownBy(() -> gateway.setLexemeStates(TOKEN, List.of("id1"), "KNOWN"))
+                .isInstanceOf(NoamUnauthorizedException.class);
+    }
+
+    private static final String ME_WITH_SPANISH = """
+            {"userId":"u","profiles":[{"profileId":"p-en","studyLang":"en"},{"profileId":"p-es","studyLang":"es"}]}""";
+
+    @Test
+    void isAvailable_tokenCallerWithSpanishProfile_probesMeWithBearerAndReturnsTrue() {
+        recordAndRespond("/me", 200, ME_WITH_SPANISH);
+        var blankUserGateway = gatewayWith("http://localhost:" + port, "");
+
+        assertThat(blankUserGateway.isAvailable(TOKEN)).isTrue();
+
+        assertThat(requests).hasSize(1);
+        assertThat(requests.get(0).path()).isEqualTo("/me");
+        assertThat(requests.get(0).authorization()).isEqualTo("Bearer t");
+        blankUserGateway.close();
+    }
+
+    @Test
+    void isAvailable_tokenCallerWithoutSpanishProfile_returnsFalse() {
+        recordAndRespond("/me", 200, """
+                {"userId":"u","profiles":[{"profileId":"p-en","studyLang":"en"}]}""");
+
+        assertThat(gateway.isAvailable(TOKEN)).isFalse();
+    }
+
+    @Test
+    void isAvailable_tokenCallerUnknownToNoam_returnsFalse() {
+        recordAndRespond("/me", 404, "{}");
+
+        assertThat(gateway.isAvailable(TOKEN)).isFalse();
+    }
+
+    @Test
+    void isAvailable_tokenCallerRejectedWith401_returnsFalse() {
+        recordAndRespond("/me", 401, "{}");
+
+        assertThat(gateway.isAvailable(TOKEN)).isFalse();
+    }
+
+    @Test
+    void isAvailable_tokenCallerMalformedMe_returnsFalse() {
+        recordAndRespond("/me", 200, "not json");
+
+        assertThat(gateway.isAvailable(TOKEN)).isFalse();
+    }
+
+    @Test
+    void isAvailable_sameTokenWithinTtl_doesNotProbeAgain() {
+        recordAndRespond("/me", 200, ME_WITH_SPANISH);
+
+        gateway.isAvailable(TOKEN);
+        gateway.isAvailable(TOKEN);
+
+        assertThat(requests).hasSize(1);
+    }
+
+    @Test
+    void isAvailable_anotherToken_probesForThatCaller() {
+        recordAndRespond("/me", 200, ME_WITH_SPANISH);
+
+        gateway.isAvailable(TOKEN);
+        gateway.isAvailable(new NoamCaller.Token("t2"));
+
+        assertThat(requests).extracting(RecordedRequest::authorization).containsExactly("Bearer t", "Bearer t2");
+    }
+
+    @Test
+    void isAvailable_legacyOutcome_isNotReusedForTokenCaller() {
+        recordAndRespond("/documents", 200, "[]");
+        recordAndRespond("/me", 404, "{}");
+
+        assertThat(gateway.isAvailable(LEGACY)).isTrue();
+        assertThat(gateway.isAvailable(TOKEN)).isFalse();
+    }
+
+    @Test
     void serverErrorStatusThrowsNoamUnavailableException() {
         recordAndRespond("/users/user-1/lexeme-states", 500, "boom");
 
-        assertThatThrownBy(() -> gateway.setLexemeStates(List.of("id1"), "KNOWN"))
+        assertThatThrownBy(() -> gateway.setLexemeStates(LEGACY, List.of("id1"), "KNOWN"))
                 .isInstanceOf(NoamUnavailableException.class);
     }
 
@@ -142,19 +273,19 @@ class NoamGatewayTest {
     void connectionFailureThrowsNoamUnavailableException() {
         server.stop(0);
 
-        assertThatThrownBy(() -> gateway.setLexemeStates(List.of("id1"), "KNOWN"))
+        assertThatThrownBy(() -> gateway.setLexemeStates(LEGACY, List.of("id1"), "KNOWN"))
                 .isInstanceOf(NoamUnavailableException.class);
     }
 
     @Test
     void blankBaseUrlThrowsNoamUnavailableExceptionInsteadOfIllegalArgumentException() {
         var config = new AppConfig(null, 0, null, null, null, null, null,
-                new AppConfig.Noam("", "profile-1", "user-1"));
+                new AppConfig.Noam("", "profile-1", "user-1"), null);
         var unconfiguredGateway = new NoamGateway(config, mapper);
 
-        assertThatThrownBy(() -> unconfiguredGateway.setLexemeStates(List.of("id1"), "KNOWN"))
+        assertThatThrownBy(() -> unconfiguredGateway.setLexemeStates(LEGACY, List.of("id1"), "KNOWN"))
                 .isInstanceOf(NoamUnavailableException.class);
-        assertThatThrownBy(() -> unconfiguredGateway.recordReview("id1", "GOOD"))
+        assertThatThrownBy(() -> unconfiguredGateway.recordReview(LEGACY, "id1", "GOOD"))
                 .isInstanceOf(NoamUnavailableException.class);
 
         unconfiguredGateway.close();
@@ -165,7 +296,7 @@ class NoamGatewayTest {
         recordAndRespond("/documents", 200, "[]");
         var unconfiguredGateway = gatewayWith("", "user-1");
 
-        assertThat(unconfiguredGateway.isAvailable()).isFalse();
+        assertThat(unconfiguredGateway.isAvailable(LEGACY)).isFalse();
 
         assertThat(requests).isEmpty();
         unconfiguredGateway.close();
@@ -176,7 +307,7 @@ class NoamGatewayTest {
         recordAndRespond("/documents", 200, "[]");
         var unconfiguredGateway = gatewayWith("http://localhost:" + port, "");
 
-        assertThat(unconfiguredGateway.isAvailable()).isFalse();
+        assertThat(unconfiguredGateway.isAvailable(LEGACY)).isFalse();
 
         assertThat(requests).isEmpty();
         unconfiguredGateway.close();
@@ -186,7 +317,7 @@ class NoamGatewayTest {
     void isAvailable_probeReturns200_returnsTrue() {
         recordAndRespond("/documents", 200, "[]");
 
-        assertThat(gateway.isAvailable()).isTrue();
+        assertThat(gateway.isAvailable(LEGACY)).isTrue();
 
         assertThat(requests).hasSize(1);
         var req = requests.get(0);
@@ -199,22 +330,22 @@ class NoamGatewayTest {
     void isAvailable_probeReturns500_returnsFalse() {
         recordAndRespond("/documents", 500, "boom");
 
-        assertThat(gateway.isAvailable()).isFalse();
+        assertThat(gateway.isAvailable(LEGACY)).isFalse();
     }
 
     @Test
     void isAvailable_serverDown_returnsFalse() {
         server.stop(0);
 
-        assertThat(gateway.isAvailable()).isFalse();
+        assertThat(gateway.isAvailable(LEGACY)).isFalse();
     }
 
     @Test
     void isAvailable_secondCallWithinTtl_doesNotProbeAgain() {
         recordAndRespond("/documents", 200, "[]");
 
-        gateway.isAvailable();
-        gateway.isAvailable();
+        gateway.isAvailable(LEGACY);
+        gateway.isAvailable(LEGACY);
 
         assertThat(requests).hasSize(1);
     }
@@ -320,7 +451,8 @@ class NoamGatewayTest {
             byte[] requestBytes = exchange.getRequestBody().readAllBytes();
             JsonNode node = mapper.readTree(requestBytes);
             requests.add(new RecordedRequest(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-                    exchange.getRequestURI().getQuery(), node));
+                    exchange.getRequestURI().getQuery(), node,
+                    exchange.getRequestHeaders().getFirst("Authorization")));
 
             var responseLexemes = new ArrayList<String>();
             node.get("lexemes").forEach(item -> {

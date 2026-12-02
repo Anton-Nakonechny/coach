@@ -17,6 +17,7 @@ import java.util.List;
  * @param upload           file-attachment limits.
  * @param docs             official-documentation grounding settings.
  * @param noam             noam vocabulary-platform integration.
+ * @param admin            access to the cross-user {@code /api/admin/**} routes.
  */
 @ConfigurationProperties(prefix = "coach")
 public record AppConfig(
@@ -27,7 +28,8 @@ public record AppConfig(
         Duration requestTimeout,
         Upload upload,
         Docs docs,
-        @DefaultValue Noam noam
+        @DefaultValue Noam noam,
+        @DefaultValue Admin admin
 ) {
 
     /**
@@ -71,5 +73,15 @@ public record AppConfig(
             @DefaultValue("") String baseUrl,
             @DefaultValue("") String profileId,
             @DefaultValue("") String userId
+    ) { }
+
+    /**
+     * Cross-user admin view (bound from {@code coach.admin.*}).
+     *
+     * @param anonymousAccess true: anyone may call {@code /api/admin/**}, signed in or not;
+     *                        false: only a Bearer token whose user has the ADMIN role.
+     */
+    public record Admin(
+            @DefaultValue("true") boolean anonymousAccess
     ) { }
 }

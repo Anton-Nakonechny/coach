@@ -59,6 +59,11 @@ when noam runs on another machine) never reaches the public repo. Use
 locally. `coach.noam.profile-id`/`user-id` can stay as the example's placeholder
 UUIDs unless your local noam instance requires real ones.
 
+Known gaps that are fine on the LAN but block a public deployment (anonymous lexeme
+creation, the login gate's fallback to the open admin page) are listed in
+`docs/public-deployment.md`. Read it only when asked to prepare the apps for public
+access. It isn't needed for day-to-day work.
+
 ## Architecture
 
 The **Español** coach (語 / 字 / 文) and the **noam** integration are documented in
@@ -77,7 +82,10 @@ depends on it — the other coaches never touch noam.
 - **`coach-web`** — REST API + static UI (port 9999). `anthropic/`, `attach/`,
   `noam/` (`NoamGateway`, the only class here that talks to noam), `store/`,
   `web/` (controllers + request/response DTOs), `config/`
-  (`AnthropicClientConfig`, `ApiKeyStartupCheck`), main `CoachWebApplication`.
+  (`AnthropicClientConfig`, `ApiKeyStartupCheck`), main `CoachWebApplication`. Also the
+  only module depending on `com.auth:auth-client` (Google sign-in, from `~/agentic/auth`
+  via `mvn install`): its Bearer filter + `Optional<AuthenticatedUser>` resolver turn on
+  when `auth.client.base-url` is set.
 - **`coach-mcp`** — MCP server (port 9998). Just `mcp/` + main
   `CoachMcpApplication`; reuses `coach-core` and never touches the Anthropic
   gateways or persistence.
@@ -90,11 +98,11 @@ Request flow (`coach-web`): `static/script.js` → `POST /api/chat` →
 the assistant turn, returns the answer. The Anthropic API is stateless, so **every
 turn resends the full history** rebuilt from disk.
 
-Whenever a static JS file changes (`script.js`, `noam.js`), bump its own
+Whenever a static JS file changes (`script.js`, `noam.js`, `auth.js`), bump its own
 cache-bust query string in `static/index.html` (`<script src="script.js?v=N">`,
 increment `N`). Each file has its own independent `v`; only bump the one(s) you
-touched. Without it, returning users keep the browser-cached old file and never
-see the fix.
+touched — in **both** `index.html` and `chat.html`, which load the same files. Without
+it, returning users keep the browser-cached old file and never see the fix.
 
 - **`model/ModelsConfig`** — source of truth. The ordered `MODELS` list drives both
   the `/api/models` UI payload and per-model request shaping; `supportsEffort` /
@@ -146,7 +154,12 @@ see the fix.
   lines); it fakes only the `DocFetchGateway` boundary — there are no Anthropic
   gateways in this module to mock.
 - **`store/ConversationStore`** — JSON-Lines persistence: one
-  `<conversations-dir>/<id>.jsonl` per conversation. Soft-delete archives one file
+  `<id>.jsonl` per conversation inside a `ConversationScope` folder — `Legacy` =
+  `<conversations-dir>/` (anonymous requests), `User(uuid)` = `<conversations-dir>/users/<uuid>/`
+  (Bearer-signed-in requests, plus a display-only `user.json`); `in(scope)` returns that
+  `ConversationFolder`, and in a user scope an unknown id is a 404 even on `/api/chat`.
+  `/api/admin/**` (`web/AdminConversationController`, gated by `coach.admin.anonymous-access`)
+  is the only cross-user view. Soft-delete archives one file
   to gzip or all of them to a single timestamped zip under `archive/`. A coach
   conversation also has a `<id>.meta.json` sidecar (coachType + promptFile),
   removed on archive/delete; the sidebar listing derives coach conversations'
@@ -197,7 +210,8 @@ see the fix.
   the same TypeError whether the request never left or the response did), so a turn may
   arrive twice; the optional `clientTurnId` on `ChatRequest` identifies it, and a repeat
   is served the first run's `ChatResponse` instead of appending the turn (or minting a
-  conversation) again. The key is `clientTurnId` **plus `conversationId`**, not the id
+  conversation) again. The key is the caller's scope (`legacy` / `user:<uuid>`, so two
+  users' identical ids never collide) plus `clientTurnId` **plus `conversationId`**, not the id
   alone: the client rewrites a queued turn's `conversationId` when its chat is minted
   elsewhere (`adoptMintedConversation`), and that rewrite means "this turn belongs
   there now" — replaying the first run's answer would repoint the open chat at the
@@ -219,16 +233,74 @@ see the fix.
   server involvement, but every write that could leak noam's `userId`
   (lexeme-states, reviews) routes through `noam/NoamGateway` so the id never reaches
   the browser; `GET /api/noam/config` hands the client only `{baseUrl, profileId}`.
-  `NoamGateway.isAvailable()` is the one documented exception and the single gate for
+  Writes relay the caller's token: a `NoamCaller` (resolved per request by
+  `web/NoamCallerResolver`) is `Token` for a signed-in Bearer request (→ noam's
+  `/me/*` routes) or `Legacy` for anonymous ones (→ the deprecated `/users/{uid}`
+  routes with the yml ids).
+  `NoamGateway.isAvailable(NoamCaller)` is the one documented exception and the single gate for
   every noam side-effect — see `.claude/rules/espanol-noam.md`.
+
+## Auth
+
+Google sign-in lives in a separate repo, `~/agentic/auth` (read its `CLAUDE.md`):
+**auth-service** (port 9997, the only thing touching Postgres; Google OAuth *device
+flow*, because the LAN origin `http://anakon.local` is plain http) and **auth-client**,
+the library `coach-web` alone depends on. Tokens: 1 h access + 7 d refresh, the refresh
+token rotated on every use — reusing a rotated one revokes the whole session.
+
+- **Config** (`application.yml.example`): `auth.client.base-url` switches the auth-client
+  auto-config on (Bearer filter, `Optional<AuthenticatedUser>` resolver, 60 s token cache);
+  `auth.client.proxy.enabled` serves `/api/auth/{device/start,device/poll,refresh,me,logout}`
+  on coach's own origin, so the browser never talks to 9997 and needs no CORS.
+- **Scopes** — no `Authorization` header = the legacy folder `conversations/` (today's
+  behaviour); a valid Bearer = `conversations/users/<uuid>/`, where an id the user doesn't
+  own is a 404 (`/api/chat` continue, GET, DELETE). A rejected token is a 401
+  `Session expired` on *any* route; auth-service down is a 503 (never a logout).
+- **Admin** — `/api/admin/**` (users, all/one-user/legacy conversation lists, read and
+  archive one user's chat) is open while `coach.admin.anonymous-access=true` (default);
+  `false` → 401 without a token, 403 without the ADMIN role. There is no admin route for
+  legacy chats: those stay on the old `/api/conversations*` routes, sent anonymously.
+- **Two pages.** `chat.html` sets `window.COACH_AUTH_REQUIRED = true` before `auth.js`:
+  no session → an opaque login screen and *no* API calls until signed in (device code,
+  copy button, `verificationUrl` link, polled at the server's `interval`; 410 or the
+  code's `expiresAt` → "Code expired, try again"). `index.html` is the open admin panel:
+  legacy chats anonymously as before, an optional "Admin sign-in", and a sidebar
+  **All / Legacy / <user>** filter; another user's chat opens read-only (composer hidden).
+  **On `index.html` the token goes only to `/api/admin/*`** — sent to `/api/chat` or
+  `/api/conversations*` it would switch them to the admin's own folder and the legacy
+  chats would vanish (`sendsToken` in `script.js`).
+- **`window.coachAuth`** (`auth.js`): `required`, `getAccessToken()`, `refreshOnce(failedToken)`,
+  `clear()`, `showLogin()`, `logout()`, `user()`, `on('signin'|'signout', fn)`, `ready()`.
+  Tokens sit in `localStorage` (`coach.auth.tokens`, every access try/catch'd, an
+  in-memory copy when storage refuses). **`apiFetch(path, init)`** in `script.js` is the
+  only way `script.js` reaches `/api`: it adds the Bearer, and on a 401 runs **one shared
+  refresh** (concurrent 401s await the same promise) then retries once. No
+  `navigator.locks` on an insecure origin, so cross-tab safety is: re-read storage before
+  refreshing — a different stored access token means another tab already rotated, use
+  it — plus the `storage` event. Only `/refresh` ends a session: a retry that still draws
+  a 401 went out with a just-issued pair, so it is the target's own rejection (noam's, or a
+  noam 401 relayed by `NoamUnauthorizedException`) and comes back as a plain 401 response,
+  tokens kept; a 503 from `/refresh` mid-session keeps the user on the page too (only the
+  pre-login gate falls back to `index.html`). A failed refresh clears the tokens and shows the login
+  screen; on `chat.html` it throws `SignInRequiredError`, which the outbox treats as
+  "keep the turn queued" (replayed from the `signin` handler), not as offline or rejected.
+  `chat.html` keeps its own draft/outbox keys (`coach.chat.*`) so neither page replays the
+  other's turns into the wrong scope. A 404 continuing a chat on `chat.html` drops the id
+  and starts a new chat. On `chat.html`, `noam.js` sends the Bearer on the `/me/*` reads (via `coachAuth.fetch`); `index.html` and the documents routes stay anonymous.
+  The es profile comes from noam's `GET /me` (`profiles[].profileId`) and is re-resolved on
+  every later `signin` (dropped on `signout`), so an account switch never reuses the
+  previous user's profile.
 
 ## Testing approach (TDD)
 
 `coach-web/src/test/java/com/coach/ChatApiTest.java` is a black-box E2E suite
 (`@SpringBootTest(RANDOM_PORT)` + `TestRestTemplate`) running the whole owned stack
-for real, with JSONL persistence redirected to a JUnit temp dir. Four boundaries
+for real, with JSONL persistence redirected to a JUnit temp dir. Five boundaries
 are faked via `@MockitoBean` (`SdkAnthropicGateway`, `SdkFileUploadGateway`,
-`DocFetchGateway`, `NoamGateway`), driven with `doAnswer`/`doThrow` inline. Follow
+`DocFetchGateway`, `NoamGateway`, auth-client's `AuthClient`), driven with
+`doAnswer`/`doThrow`/`when` inline; the suite sets `auth.client.base-url` (never called)
+so the auth auto-config is on. `AdminLockedApiTest` repeats that setup in its own context
+with `coach.admin.anonymous-access=false`. Follow
 Red → Green → Refactor: write the failing test first, get sign-off, then implement.
 Most coverage lives in this E2E suite; prefer extending it over unit tests with
 heavy mocking. Exceptions are self-contained logic and boundary classes tested in
@@ -249,6 +321,17 @@ directly — dispatch logic that lives only in the client (mode toggles, setup-s
 state, the offline outbox) is exercised here, not in the Java suite. A change to
 either JS file is not verified until this suite has been run, even if `mvn test` and
 `node --check` both pass.
+
+`e2e/auth.spec.js` covers sign-in: the login gate, the device-code poll (pending,
+slow_down, 410, expiry), the Bearer on `/api/chat`, one shared refresh + retry, a failed
+refresh (incl. an outbox replay that waits for sign-in), logout, and the `index.html`
+admin filter / read-only view / token-only-to-`/api/admin` rule. **Gotcha:** the
+webServer runs with your local `application.yml`, so `auth.client.base-url` is set and
+any request that reaches the real server *with* a Bearer header goes through the real
+filter to an auth-service that isn't running → 503. Stub (`page.route`) every call a
+test makes with a token; the spec's catch-all route records any that slip through.
+`reuseExistingServer` also means a dev server already on 9999 is reused, serving *its*
+static files — run with `TEST_PORT=9989 npx playwright test` when one is up.
 
 ## Pull requests
 

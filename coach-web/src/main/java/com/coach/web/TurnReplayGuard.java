@@ -38,7 +38,7 @@ public class TurnReplayGuard {
 
     private final ConcurrentHashMap<TurnKey, Turn> turns = new ConcurrentHashMap<>();
 
-    private record TurnKey(String turnId, String conversationId) { }
+    private record TurnKey(String scopeKey, String turnId, String conversationId) { }
 
     private record Turn(Instant started, CompletableFuture<ChatResponse> answer) { }
 
@@ -54,13 +54,17 @@ public class TurnReplayGuard {
      * the first run minted — which the client then adopts as the open chat, so the
      * message it really did deliver elsewhere drops out of the model's context and
      * one chat ends up split across two conversations.
+     *
+     * <p>{@code scopeKey} (a {@code ConversationScope} key) keeps the turns of different
+     * users apart: two users who happen to send the same ids must never be served each
+     * other's answers.
      */
-    public ChatResponse once(String turnId, String conversationId, Supplier<ChatResponse> handler) {
+    public ChatResponse once(String scopeKey, String turnId, String conversationId, Supplier<ChatResponse> handler) {
         if (!StringUtils.hasText(turnId)) return handler.get();
         evictExpired();
         if (turns.size() >= MAX_SIZE) evictOldest();
 
-        var key = new TurnKey(turnId, conversationId);
+        var key = new TurnKey(scopeKey, turnId, conversationId);
         var mine = new Turn(Instant.now(), new CompletableFuture<>());
         var owner = turns.putIfAbsent(key, mine);
         if (owner != null) return await(owner);

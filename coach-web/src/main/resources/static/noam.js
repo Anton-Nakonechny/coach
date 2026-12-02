@@ -7,12 +7,33 @@
 // handler has assigned the shared DOM variables (that handler is `async` and
 // yields at its first `await` right after those assignments).
 
-let noamConfig = null;      // {baseUrl, profileId} from GET /api/noam/config, cached once
+let noamConfig = null;      // {baseUrl, profileId[, scoped]}: GET /api/noam/config, or the account's own es profile on chat.html
 let noamProbe = null;       // in-flight probeNoamAvailability(), awaited by anything that needs noamConfig
+let noamProbeGeneration = 0; // bumped on signin/signout; a probe started under an older value drops its result
 let noamTabsEl = null;      // the Documentos/Cola tab bar, so a non-click switch (Cola's back arrow) can update it too
 let noamLastActiveTab = 'documentos'; // survives leaving 文 mode entirely (e.g. into a quiz) and coming back
 
 const NOAM_UNAVAILABLE_TOOLTIP = 'noam no está disponible';
+const NOAM_NO_PROFILE_TOOLTIP = 'sin perfil de español en noam';
+
+/**
+ * fetch for a noam call. `scoped` calls hit noam's token-scoped /me routes and carry the
+ * session on chat.html (one refresh + retry via coachAuth.fetch, SignInRequiredError when
+ * there is none). Everything else — and every call on index.html, which keeps its
+ * "token only to /api/admin" rule — goes out anonymously: noam rejects an invalid
+ * Authorization header on any route, so the shared documents routes must not carry one.
+ */
+async function noamFetch(url, init = {}, { scoped = false } = {}) {
+    if (scoped && authRequired) {
+        const response = await auth.fetch(url, init);
+        if (response) return response;
+        throw new SignInRequiredError();
+    }
+    return fetch(url, init);
+}
+
+// Whether this page reads/writes through the signed-in user's own noam profile.
+const noamScoped = () => !!(noamConfig && noamConfig.scoped);
 
 function documentsModeButton() {
     const toggle = spanishModeToggle || document.getElementById('spanishModeToggle');
@@ -41,19 +62,40 @@ function enableDocumentsMode() {
 
 // Availability probe: never allowed to throw/reject past this function, and
 // never allowed to block 語/字 — it only ever flips the 文 button's own state.
+// A sign-in or sign-out mid-probe supersedes it: its result belongs to the
+// previous account, so it is dropped rather than written over the new one's.
 async function probeNoamAvailability() {
+    const generation = noamProbeGeneration;
+    const superseded = () => generation !== noamProbeGeneration;
+    const disable = reason => { if (!superseded()) disableDocumentsMode(reason); };
     try {
+        // chat.html reads the signed-in user's own noam data (token-scoped /me routes),
+        // so the probe waits for the session; index.html stays anonymous.
+        if (authRequired) await auth.ready();
         const configResp = await fetch(`${API_URL}/noam/config`);
-        if (!configResp.ok) { disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP); return; }
+        if (!configResp.ok) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
         const config = await configResp.json();
-        if (!config || !config.baseUrl || !config.profileId) { disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP); return; }
-        noamConfig = config;
+        if (!config || !config.baseUrl) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
+
+        if (authRequired) {
+            const meResp = await noamFetch(`${config.baseUrl}/me`, {}, { scoped: true });
+            if (meResp.status === 404) { disable(NOAM_NO_PROFILE_TOOLTIP); return; }
+            if (!meResp.ok) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
+            const me = await meResp.json();
+            const profile = ((me && me.profiles) || []).find(p => p.studyLang === 'es');
+            if (!profile) { disable(NOAM_NO_PROFILE_TOOLTIP); return; }
+            if (superseded()) return;
+            noamConfig = { baseUrl: config.baseUrl, profileId: profile.profileId, scoped: true };
+        } else {
+            if (!config.profileId) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
+            noamConfig = config;
+        }
 
         const probeResp = await fetch(`${config.baseUrl}/documents?language=es`);
-        if (!probeResp.ok) { disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP); return; }
-        enableDocumentsMode();
+        if (!probeResp.ok) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
+        if (!superseded()) enableDocumentsMode();
     } catch {
-        disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP);
+        disable(NOAM_UNAVAILABLE_TOOLTIP);
     }
 }
 
@@ -390,9 +432,10 @@ function openStudyItems(documentId, title) {
 async function fetchDocumentStudyItems(documentId, offset) {
     await noamProbe;
     if (!noamConfig || !noamConfig.baseUrl) throw new Error('noam no está disponible.');
-    const url = `${noamConfig.baseUrl}/documents/${documentId}/study-items` +
+    const path = noamScoped() ? `/me/documents/${documentId}/study-items` : `/documents/${documentId}/study-items`;
+    const url = `${noamConfig.baseUrl}${path}` +
         `?profileId=${noamConfig.profileId}&limit=${NOAM_STUDY_LIMIT}&offset=${offset}`;
-    const resp = await fetch(url);
+    const resp = await noamFetch(url, {}, { scoped: noamScoped() });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const items = Array.isArray(data.items) ? data.items : [];
@@ -688,7 +731,7 @@ function flushStudyMarksInBackground() {
 }
 
 async function postNoamLexemeStates(lexemeIds, state) {
-    const resp = await fetch(`${API_URL}/noam/lexeme-states`, {
+    const resp = await apiFetch('/noam/lexeme-states', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lexemeIds, state }),
@@ -738,8 +781,9 @@ function renderColaTab(panel) {
 async function fetchQueueStudyItems() {
     await noamProbe;
     if (!noamConfig || !noamConfig.baseUrl) throw new Error('noam no está disponible.');
-    const url = `${noamConfig.baseUrl}/profiles/${noamConfig.profileId}/study-queue?limit=${NOAM_STUDY_LIMIT}`;
-    const resp = await fetch(url);
+    const path = noamScoped() ? '/me/profiles' : '/profiles';
+    const url = `${noamConfig.baseUrl}${path}/${noamConfig.profileId}/study-queue?limit=${NOAM_STUDY_LIMIT}`;
+    const resp = await noamFetch(url, {}, { scoped: noamScoped() });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const items = Array.isArray(data) ? data : [];
@@ -781,7 +825,7 @@ async function startWordQuizFromNoam(items) {
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
     try {
-        const resp = await fetch(`${API_URL}/spanish/words/seed`, {
+        const resp = await apiFetch('/spanish/words/seed', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ items }),
@@ -1396,4 +1440,19 @@ document.addEventListener('DOMContentLoaded', () => {
     // .catch is a belt-and-braces guard against an uncaught rejection ever reaching
     // the page (e.g. from a future edit to probeNoamAvailability's body).
     noamProbe = probeNoamAvailability().catch(() => disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP));
+
+    // chat.html resolves the profile per account, so a logout drops it and the next
+    // sign-in (another account, maybe one without a Spanish profile) probes afresh.
+    // Neither event fires on boot, only on a later sign-in or an explicit logout.
+    if (!authRequired) return;
+    auth.on('signout', () => {
+        noamProbeGeneration++;
+        noamConfig = null;
+        disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP);
+    });
+    auth.on('signin', () => {
+        noamProbeGeneration++;
+        noamConfig = null;
+        noamProbe = probeNoamAvailability().catch(() => disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP));
+    });
 });
