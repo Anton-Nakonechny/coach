@@ -5,18 +5,30 @@ on:
     types: [created]
   pull_request_review_comment:
     types: [created]
+  # `opened` only: `assigned` would run Claude on a stranger's issue body the moment
+  # a trusted user triages it, with that user as the (permission-checked) actor.
   issues:
-    types: [opened, assigned]
+    types: [opened]
   pull_request_review:
     types: [submitted]
 
 jobs:
   claude:
+    # The repo is public: these events run with secrets even when an outsider caused
+    # them. Require BOTH the trigger's author and the issue/PR's author to be trusted,
+    # so Claude never reads (or checks out) content a stranger wrote under our token.
     if: |
-      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && github.event.review.user.type != 'Bot' && contains(github.event.review.body, '@claude')) ||
-      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      (github.event_name == 'issue_comment' && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)) ||
+      (github.event_name == 'pull_request_review_comment' && github.event.comment.user.type != 'Bot' && contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)) ||
+      (github.event_name == 'pull_request_review' && github.event.review.user.type != 'Bot' && contains(github.event.review.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)) ||
+      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,12 +42,28 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Ensure local application.yml exists
+        run: |
+          [ -f coach-web/src/main/resources/application.yml ] || \
+            cp coach-web/src/main/resources/application.yml.example coach-web/src/main/resources/application.yml
+
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
           cache: maven
+
+      # auth-client isn't on Maven Central; build it from the (public) auth repo at the
+      # tag matching coach-web's pinned version. Keep in sync with ci.yml.
+      - name: Check out auth (for auth-client)
+        uses: actions/checkout@v5
+        with:
+          repository: Anton-Nakonechny/auth
+          ref: v0.1.1
+          path: _deps/auth
+      - name: Install auth-client
+        run: mvn --batch-mode -f _deps/auth/pom.xml -pl auth-client -am -DskipTests install
 
       - name: Run Claude Code
         id: claude
@@ -50,8 +78,9 @@ jobs:
           # Optional: Give a custom prompt to Claude. If this is not specified, Claude will perform the instructions specified in the comment that tagged it.
           # prompt: 'Update the pull request description to include a summary of changes.'
 
-          # Allow Claude to run the Maven test suite (no interactive approval in CI)
+          # Allow Claude to run the Maven test suite (no interactive approval in CI).
+          # Exact command, no `:*` prefix: `mvn` runs arbitrary programs via `exec:exec`,
+          # and a prefix rule would still match `mvn --batch-mode test exec:exec ...`.
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
-          claude_args: '--allowedTools "Bash(mvn:*)"'
-
+          claude_args: '--allowedTools "Bash(mvn --batch-mode test)"'
