@@ -1190,3 +1190,43 @@ header { display: none; }
     font-size: 0.78rem;
 }
 .read-only-banner[hidden] { display: none; }
+
+/* ── 谈 conversation mode (voice.js) ─────────────────────────── */
+
+.voice-button { flex-shrink: 0; opacity: 0.8; }
+.voice-button:hover { opacity: 1; }
+#micButton.listening { color: #ef4444; opacity: 1; animation: micPulse 1.2s ease-in-out infinite; }
+@keyframes micPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+    50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+#speakButton[aria-pressed="false"] { opacity: 0.45; }
+#speakButton[aria-pressed="false"] .speak-waves { display: none; }
+
+/* ▶ replays one tutor bubble; sits beside the copy button. */
+.replay-button {
+    align-self: flex-start;
+    margin-top: 0.35rem;
+    opacity: 0.6;
+    flex-shrink: 0;
+    font-size: 0.8rem;
+    line-height: 1;
+}
+.replay-button:hover { opacity: 1; }
+
+/* Written corrections under a tutor reply; never read aloud. */
+.corrections-card {
+    margin-top: 0.6rem;
+    padding: 0.5rem 0.75rem;
+    border-left: 3px solid var(--coach-accent);
+    border-radius: 6px;
+    background: rgba(255, 140, 0, 0.08);
+    font-size: 0.875rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+.corrections-title { font-weight: 600; color: var(--coach-accent); font-size: 0.8rem; }
+.correction-row del { color: var(--text-secondary); }
+.correction-row strong { color: var(--text-primary); }
+.correction-explanation { display: block; color: var(--text-secondary); font-size: 0.8rem; }

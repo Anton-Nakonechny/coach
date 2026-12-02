@@ -73,7 +73,12 @@ const SYSTEM_DESIGN_DRILL = 'Fundamentals drill';
 const NEXT_QUESTION = 'Next question.';
 const JAVA_HINT = 'Give me a hint.';
 const JAVA_REVEAL = 'Reveal the answer.';
-const GLYPH_LABELS = { '語': 'language mode', '字': 'words mode', '文': 'documents mode' };
+const GLYPH_LABELS = { '語': 'language mode', '字': 'words mode', '文': 'documents mode', '谈': 'conversation mode' };
+// 谈 is its own coach type on the server, but in the panel it is a glyph of Español.
+const CONVERSATION_SLUG = 'spanish-conversation';
+const CONVERSATION_LANG = 'es-ES';
+const MIC_BLOCKED = 'Micrófono bloqueado: permítelo en los ajustes del sitio';
+const voice = window.coachVoice || null;
 
 marked.use({ renderer: { link(token) {
     const html = marked.Renderer.prototype.link.call(this, token);
@@ -112,6 +117,7 @@ function addError(error, retryHint = '') {
     // the retry's real question arrives bare. Marked so activateJavaControls can pass
     // over it without consuming the flag.
     bubble.classList.add('error-bubble');
+    bubble.querySelector('.replay-button')?.remove();
     return bubble;
 }
 
@@ -120,7 +126,7 @@ let chatMessages, chatInput, sendButton, modelButtons, effortSelect, effortNote,
     conversationList, clearAllButton, attachButton, fileInput, attachmentStrip,
     composerError, dropOverlay, coachNote, offlineBanner,
     sidebar, coachPanel, sidebarToggle, coachToggle, drawerBackdrop,
-    spanishModeToggle,
+    spanishModeToggle, micButton, speakButton,
     sidebarCollapse, coachCollapse, sidebarRestore, coachRestore;
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -145,7 +151,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     coachToggle        = document.getElementById('coachToggle');
     drawerBackdrop     = document.getElementById('drawerBackdrop');
     spanishModeToggle  = document.getElementById('spanishModeToggle');
-    sidebarCollapse    = document.getElementById('sidebarCollapse');
+    micButton          = document.getElementById('micButton');
+    speakButton        = document.getElementById('speakButton');
+    sidebarCollapse   = document.getElementById('sidebarCollapse');
     coachCollapse      = document.getElementById('coachCollapse');
     sidebarRestore     = document.getElementById('sidebarRestore');
     coachRestore       = document.getElementById('coachRestore');
@@ -244,6 +252,120 @@ function setupEventListeners() {
     sidebarRestore.addEventListener('click', () => togglePanelCollapsed('sidebar'));
     coachCollapse.addEventListener('click', () => togglePanelCollapsed('coach'));
     coachRestore.addEventListener('click', () => togglePanelCollapsed('coach'));
+    micButton?.addEventListener('click', toggleListening);
+    speakButton?.addEventListener('click', toggleAutoSpeak);
+}
+
+// ── 谈 voice (voice.js) ─────────────────────────────────────────
+// Push-to-talk only: a transcript lands in the composer and waits for Send. Only
+// live replies are read aloud — never history, a restored draft or an outbox replay.
+
+let listening = null;     // { stop() } while the mic is open
+let voiceChatId = null;   // the 谈 conversation the voice controls currently belong to
+
+function isVoiceChat() {
+    return !!currentConversationId && conversationCoach[currentConversationId] === CONVERSATION_SLUG;
+}
+
+function stopVoice() {
+    listening?.stop();
+    voice?.cancel();
+}
+
+// Shown only while a 谈 chat is open; leaving it (another chat, another coach, a
+// setup screen) silences the tutor and closes the mic.
+function syncVoiceControls() {
+    if (!micButton || !speakButton) return;
+    const id = isVoiceChat() ? currentConversationId : null;
+    if (id !== voiceChatId) {
+        if (voiceChatId) stopVoice();
+        voiceChatId = id;
+    }
+    micButton.hidden = !(id && voice?.supported);
+    speakButton.hidden = !(id && voice?.canSpeak);
+    speakButton.setAttribute('aria-pressed', String(!!voice?.prefs.autoSpeak));
+}
+
+function speakLive(text) {
+    if (isVoiceChat() && voice?.canSpeak && voice.prefs.autoSpeak) voice.speak(text, CONVERSATION_LANG);
+}
+
+function toggleAutoSpeak() {
+    const on = !voice.prefs.autoSpeak;
+    voice.prefs.autoSpeak = on;
+    speakButton.setAttribute('aria-pressed', String(on));
+    if (!on) voice.cancel();
+}
+
+function toggleListening() {
+    if (listening) {
+        listening.stop();
+        return;
+    }
+    // Whatever was typed before stays in front of the transcript.
+    const prefix = chatInput.value.trimEnd();
+    const fill = text => {
+        chatInput.value = prefix && text ? `${prefix} ${text}` : prefix || text;
+        autoResize();
+    };
+    composerError.textContent = '';
+    micButton.classList.add('listening');
+    listening = voice.listen({
+        lang: CONVERSATION_LANG,
+        onInterim: fill,
+        onFinal: text => { fill(text); saveDraftSoon(); },
+        onError: error => {
+            if (error === 'aborted' || error === 'no-speech') return;
+            composerError.textContent = error === 'not-allowed' || error === 'service-not-allowed'
+                ? MIC_BLOCKED
+                : `Error del micrófono: ${error}`;
+        },
+        onEnd: () => {
+            listening = null;
+            micButton.classList.remove('listening');
+        },
+    });
+}
+
+function buildReplayButton(content) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'icon-button replay-button';
+    btn.setAttribute('aria-label', 'Escuchar otra vez');
+    btn.title = 'Escuchar otra vez';
+    btn.textContent = '▶';
+    btn.addEventListener('click', () => {
+        voice.cancel();
+        voice.speak(content, CONVERSATION_LANG);
+    });
+    return btn;
+}
+
+// Written, never spoken: the tutor's fixes for the user's last message.
+function buildCorrectionsCard(corrections) {
+    const card = document.createElement('div');
+    card.className = 'corrections-card';
+    const title = document.createElement('div');
+    title.className = 'corrections-title';
+    title.textContent = 'Correcciones de tu mensaje';
+    card.appendChild(title);
+    corrections.forEach(({ original, corrected, explanation }) => {
+        const row = document.createElement('div');
+        row.className = 'correction-row';
+        const del = document.createElement('del');
+        del.textContent = original;
+        const strong = document.createElement('strong');
+        strong.textContent = corrected;
+        row.append(del, ' → ', strong);
+        if (explanation) {
+            const note = document.createElement('span');
+            note.className = 'correction-explanation';
+            note.textContent = explanation;
+            row.appendChild(note);
+        }
+        card.appendChild(row);
+    });
+    return card;
 }
 
 // ── Desktop panel collapse ──────────────────────────────────────
@@ -433,7 +555,7 @@ function restoreDraft() {
 
     chatMessages.innerHTML = '';
     draft.messages.forEach(m => {
-        const el = addMessage(m.content, m.role, m.attachments, m.sentences, m.question);
+        const el = addMessage(m.content, m.role, m.attachments, m.sentences, m.question, m.corrections);
         if (!m.outboxId) return;
         el.classList.add('pending');
         el._snapshot.outboxId = m.outboxId;
@@ -448,7 +570,7 @@ function restoreDraft() {
     // would only make sendMessage refuse the next message ("Elige un tema primero").
     activeSetup = draft.activeSetup === 'spanish-words' ? 'spanish-words' : null;
     setCoachRadio(coachType);
-    setSpanishMode(draft.spanishMode || 'language');
+    setSpanishMode(coachType === CONVERSATION_SLUG ? 'conversation' : draft.spanishMode || 'language');
     highlightActiveConversation();
     activateQuiz();
     return true;
@@ -674,7 +796,9 @@ function settleQueued(item, data) {
     // addMessage always appends, but the later queued turns' bubbles are already
     // mounted below this one — so the answer is moved up under the turn it
     // answers, which is also the order snapshotMessages then persists.
-    const answer = addMessage(data.answer, 'assistant', null, data.sentences, data.question);
+    // Never spoken: a replayed answer arrives whenever the network comes back, long
+    // after the user stopped waiting for it.
+    const answer = addMessage(data.answer, 'assistant', null, data.sentences, data.question, data.corrections);
     bubble.after(answer);
     // The token this turn carried into the queue comes back with its answer — and
     // that answer was moved up under its own turn, so it need not be the last
@@ -748,9 +872,15 @@ function selectSpanishMode(mode) {
     // open chat via onCoachSelected('spanish') → resetToSetup(). The one
     // exception: a pending missed-words drill still needs to fire even when its
     // glyph is already the active mode (e.g. re-clicking 語 after word feedback).
-    if (mode === spanishMode && !(pendingMissedWords && pendingMissedWords.length)) return;
+    // 谈 is exempt while no 谈 chat is open: its click is what starts one.
+    const startsConversation = mode === 'conversation' && !isVoiceChat();
+    if (mode === spanishMode && !startsConversation && !(pendingMissedWords && pendingMissedWords.length)) return;
     setCoachRadio('spanish');
     setSpanishMode(mode);
+    if (mode === 'conversation') {
+        startSpanishConversation();
+        return;
+    }
     if (mode === 'documents') {
         enterNoamSetup();
         return;
@@ -794,6 +924,8 @@ function toggleDrawer(panel, toggle) {
 // fresh coach chat and stays there; opening a conversation from history sets the radio
 // to its stored coach (a programmatic check fires no change event, so this never loops).
 function setCoachRadio(value) {
+    // 谈 chats have a coach type of their own but live under the Español radio.
+    if (value === CONVERSATION_SLUG) value = 'spanish';
     const radio = document.querySelector(`input[name="coach"][value="${value}"]`)
         || document.querySelector('input[name="coach"][value="none"]');
     radio.checked = true;
@@ -826,6 +958,8 @@ async function onCoachSelected(value) {
             enterWordsSetup();
         } else if (spanishMode === 'documents') {
             enterNoamSetup();
+        } else if (spanishMode === 'conversation') {
+            startSpanishConversation();
         } else {
             enterSpanishSetup();
         }
@@ -883,13 +1017,27 @@ async function startCoachChat(body, errorLabel, openOpts, onFailure) {
         const data = await response.json();
         await loadConversations();
         await openConversation(data.conversationId, openOpts);
+        return data;
     } catch (error) {
         if (onFailure) onFailure();
         else startNewChat();
         addError(error);
+        return null;
     } finally {
         setCoachRadiosDisabled(false);
     }
+}
+
+// 谈: no topic screen — the tutor opens the conversation straight away, and that
+// opening is the first live reply, so it is read aloud.
+async function startSpanishConversation() {
+    const data = await startCoachChat({
+        message: '',
+        coachType: CONVERSATION_SLUG,
+        model: currentModel,
+        effort: currentEffort,
+    }, 'Failed to start conversation');
+    if (data && data.conversationId === currentConversationId) speakLive(data.answer);
 }
 
 async function enterSpanishSetup() {
@@ -1507,9 +1655,12 @@ async function sendMessage() {
         } else {
             const isNew = !currentConversationId;
             currentConversationId = data.conversationId;
-            addMessage(data.answer, 'assistant', null, data.sentences, data.question);
+            addMessage(data.answer, 'assistant', null, data.sentences, data.question, data.corrections);
+            speakLive(data.answer);
             activateQuiz();
-            if (isNew) loadConversations();
+            // A 谈 chat's caption changes once the server captures its topic, and
+            // only the server knows which turn did — so every turn refreshes it.
+            if (isNew || isVoiceChat()) loadConversations();
         }
         // This send is the proof that the server is back, and on a phone that
         // kept cellular it is the only proof there will be — `online` never
@@ -1888,7 +2039,7 @@ function buildCopyButton(content, label = 'Copy message') {
 
 // attachments is optional; entries are either pending shape {file, kind, objectUrl}
 // or history shape {fileId, filename, mediaType, kind}.
-function addMessage(content, type, attachments, sentences, question) {
+function addMessage(content, type, attachments, sentences, question, corrections) {
     const messageDiv = document.createElement('div');
     messageDiv.className = `message ${type}`;
 
@@ -1943,15 +2094,20 @@ function addMessage(content, type, attachments, sentences, question) {
         }
     }
 
+    if (type === 'assistant' && corrections && corrections.length)
+        contentDiv.appendChild(buildCorrectionsCard(corrections));
+
     messageDiv.appendChild(contentDiv);
     if (content) messageDiv.appendChild(buildCopyButton(content));
+    if (content && type === 'assistant' && isVoiceChat() && voice?.canSpeak)
+        messageDiv.appendChild(buildReplayButton(content));
     chatMessages.appendChild(messageDiv);
     chatMessages.scrollTop = chatMessages.scrollHeight;
     // Keep what this bubble was built from so the chat can be snapshotted for an
     // offline reload. File/objectUrl don't survive JSON, so attachments collapse
     // to the chip shape a restored bubble would render anyway.
     messageDiv._snapshot = {
-        content, role: type, sentences, question,
+        content, role: type, sentences, question, corrections,
         attachments: attachments && attachments.map(a =>
             ({ filename: a.file ? a.file.name : a.filename, kind: a.kind })),
     };
@@ -2280,9 +2436,9 @@ async function openOwnedConversation(item) {
         // Before the bubbles go in, so none of them is snapshotted as this page's draft.
         setReadOnly({ ownerId: item.ownerId, ownerEmail: item.ownerEmail, conversationId: item.conversationId });
         chatMessages.innerHTML = '';
-        messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question));
+        messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question, m.corrections));
         setCoachRadio(item.coachType || 'none');
-        setSpanishMode('language');
+        setSpanishMode(item.coachType === CONVERSATION_SLUG ? 'conversation' : 'language');
         highlightActiveConversation();
         coachNote.textContent = '';
     } catch (e) {
@@ -2327,7 +2483,7 @@ async function loadConversations() {
                 btn.appendChild(systemDesignLogoIcon());
                 btn.appendChild(document.createTextNode(item.preview.replace(/^System Design\s*·\s*/, '')));
             } else {
-                if (item.coachType === 'spanish') btn.classList.add('spanish-chat');
+                if (item.coachType === 'spanish' || item.coachType === CONVERSATION_SLUG) btn.classList.add('spanish-chat');
                 else if (item.coachType) btn.classList.add('coach-chat');
                 btn.textContent = item.preview;
             }
@@ -2403,9 +2559,10 @@ async function openConversation(conversationId, opts) {
         setReadOnly(null);
         currentConversationId = conversationId;
         chatMessages.innerHTML = '';
-        messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question));
+        messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question, m.corrections));
         highlightActiveConversation();
-        setCoachRadio(conversationCoach[conversationId] || 'none');
+        const coach = conversationCoach[conversationId] || 'none';
+        setCoachRadio(coach);
         // Words/documents modes are client-only overlays on top of a persisted
         // 語 chat — no stored conversation is ever "in" 字 or 文. Reset the
         // glyph so it doesn't keep showing whatever mode was active before,
@@ -2413,7 +2570,7 @@ async function openConversation(conversationId, opts) {
         // doesn't keep routing to whatever setup screen was open before.
         // opts forwards through to setSpanishMode (e.g. practiceMissed's
         // preserveNoamSource) — every other caller omits it and behaves as before.
-        setSpanishMode('language', opts);
+        setSpanishMode(coach === CONVERSATION_SLUG ? 'conversation' : 'language', opts);
         resetSetupState();
         // resetSetupState() just cleared javaAwaitingQuestion — the one caller that
         // needs it to survive into this activateQuiz() call (startJavaChat, via
@@ -2427,6 +2584,9 @@ async function openConversation(conversationId, opts) {
     }
 }
 
+// Every move between chats and setup screens ends here, so the voice controls
+// follow the open chat from the same place.
 function highlightActiveConversation() {
     setActive('.conversation-item', 'id', currentConversationId || readOnlyView?.conversationId);
+    syncVoiceControls();
 }

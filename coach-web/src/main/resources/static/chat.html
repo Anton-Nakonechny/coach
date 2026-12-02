@@ -8,7 +8,7 @@
     <meta http-equiv="Expires" content="0">
     <title>Claude Chat</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="stylesheet" href="style.css?v=15">
+    <link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
     <div class="container">
@@ -98,6 +98,19 @@
                                 autocomplete="off"
                             ></textarea>
                         </div>
+                        <button id="micButton" class="icon-button voice-button" type="button" aria-label="Hablar" title="Hablar" hidden>
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+                                <path d="M5 10v1a7 7 0 0 0 14 0v-1"></path>
+                                <line x1="12" y1="18" x2="12" y2="22"></line>
+                            </svg>
+                        </button>
+                        <button id="speakButton" class="icon-button voice-button" type="button" aria-label="Leer respuestas en voz alta" title="Leer respuestas en voz alta" aria-pressed="true" hidden>
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                                <path class="speak-waves" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"></path>
+                            </svg>
+                        </button>
                         <button id="sendButton">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -132,6 +145,7 @@
                                 <button class="mode-btn active" data-mode="language" data-tooltip="language mode" aria-pressed="true">語</button>
                                 <button class="mode-btn" data-mode="words" data-tooltip="words mode" aria-pressed="false">字</button>
                                 <button class="mode-btn" data-mode="documents" data-tooltip="documents mode" aria-pressed="false">文</button>
+                                <button class="mode-btn" data-mode="conversation" data-tooltip="conversation mode" aria-pressed="false">谈</button>
                             </span>
                         </label>
                         <label><input type="radio" name="coach" value="claude-architect"> Claude Architect</label>
@@ -162,7 +176,8 @@
     <!-- The login-gated chat: no session, no API calls (see auth.js) -->
     <script>window.COACH_AUTH_REQUIRED = true;</script>
     <script src="auth.js?v=5"></script>
-    <script src="script.js?v=37"></script>
+    <script src="voice.js?v=1"></script>
+    <script src="script.js?v=38"></script>
     <script src="noam.js?v=18"></script>
 </body>
 </html>
