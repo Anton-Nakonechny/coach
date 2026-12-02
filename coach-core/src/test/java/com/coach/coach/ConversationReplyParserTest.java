@@ -111,6 +111,13 @@ class ConversationReplyParserTest {
     }
 
     @Test
+    void parse_threeWordTopic_dropsDanglingFunctionWord() {
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nSoledad en casa");
+
+        assertThat(reply.topic()).isEqualTo("Soledad");
+    }
+
+    @Test
     void parse_topicWithPrefixAndEmoji_cleaned() {
         var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nTEMA: 🏖️ vacaciones!");
 
