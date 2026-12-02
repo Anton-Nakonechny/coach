@@ -17,7 +17,8 @@ The rest of the coach flows — personas, CLAUDE_ARCHITECT, the MCP prompts — 
 the root `CLAUDE.md` and do not need any of this.
 
 Three Español modes share one `SPANISH` coach type: **語** sentence practice (the only
-persisted one), **字** word quizzes, and **文** documents sourced from noam.
+persisted one), **字** word quizzes, and **文** documents sourced from noam. A fourth glyph,
+**谈** spoken conversation, has its own `SPANISH_CONVERSATION` type (see below).
 
 ## Modes
 
@@ -135,6 +136,43 @@ Frontend split: `static/noam.js` holds all 文-mode JS, loaded after `script.js`
 `resetToSetup`, …); `script.js` itself keeps only the 語/字 flows. coach-web uses
 only noam's pre-existing endpoints and enum values — noam also needs a CORS
 allowance for the coach origin, tracked in the noam repo, not here.
+### 谈 conversation mode (spoken, never touches noam)
+
+A fourth glyph in the same `#spanishModeToggle`, but **its own coach type**,
+`SPANISH_CONVERSATION` (slug `spanish-conversation`), not a flag on `SPANISH`, so every
+`SPANISH` branch (verdicts → noam, `SentenceParser`, topics, 字 seeding) stays untouched and
+an English twin can be added later as a second type + persona. Clicking 谈 POSTs
+`/api/chat {coachType:'spanish-conversation', message:''}` right away (no topic screen;
+a message, topic or files → 400). `startSpanishConversation()` stores
+`CoachMeta(SPANISH_CONVERSATION, null, null)`, and the first user turn is
+`SPANISH_CONVERSATION_OPENING_INSTRUCTION` ("Empieza la conversación."). Every turn's system
+prompt is `SPANISH_CONVERSATION_PERSONA` alone (never `SPANISH_VERDICT_INSTRUCTION`). The persona
+is a native speaker from Spain having a *spoken* chat: 1–3 short sentences, one question at most,
+follow the user's thread with curiosity, then bridge to a new topic when it runs dry (work-related
+about half the time), never repeat a topic, never correct out loud.
+
+Reply format: spoken text, an optional `===CORRECCIONES===` block (≤ 3 lines
+`original → corregido — explicación`, only when the user's last message has real errors,
+ignoring speech-recognition noise), then a mandatory last `===TEMA===` line naming the current
+topic in 1–2 words. `coach/ConversationReplyParser` (pure, never throws) splits it into
+`ConversationReply(spokenText, corrections, topic)`. **Unlike 語's verdicts, which are stripped
+before persisting, the raw reply is persisted** so the model keeps seeing its own format in
+the resent history; `ChatController` and `ConversationHistory.load` derive `answer`/`content` =
+spoken text and `corrections` (`[]` for this coach, `null` for every other) at read time.
+
+Topic capture: after the assistant turn is persisted, once the chat has ≥
+`CoachService.CONVERSATION_TOPIC_AFTER_ROUNDS` (3) user replies besides the opening and
+`meta.topic()` is still null, the parsed topic is saved into `CoachMeta.topic` **once** and never
+overwritten (a missing `===TEMA===` line just retries next turn). `CoachMeta.preview()` is
+`🇪🇸 Conversación` until then and `🇪🇸 🎤 <topic>` after. The client reloads the sidebar after
+every 谈 turn to pick it up.
+
+Client: `voice.js` (`window.coachVoice`, see root `CLAUDE.md`) gives push-to-talk 🎤 (the
+transcript lands in the input box after any typed prefix and is **never auto-sent**) and a 🔊
+auto-speak toggle (`coach.voice.autoSpeak`). Only *live* replies are spoken (the chat-start reply
+and `sendMessage` success), never history, draft restore or outbox replay. Each tutor bubble gets
+a ▶ replay button, and corrections render as a `.corrections-card` that is never spoken. The voice
+controls show only while a `spanish-conversation` chat is open. No noam call is ever made for 谈.
 
 ## The noam boundary
 
