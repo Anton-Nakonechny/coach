@@ -169,7 +169,12 @@ every 谈 turn to pick it up.
 
 Client: `voice.js` (`window.coachVoice`, see root `CLAUDE.md`) gives push-to-talk 🎤 (the
 transcript lands in the input box after any typed prefix and is **never auto-sent**) and a 🔊
-auto-speak toggle (`coach.voice.autoSpeak`). Only *live* replies are spoken (the chat-start reply
+auto-speak toggle (`coach.voice.autoSpeak`). The mic is a `continuous` session that closes
+only on a second 🎤 tap, Send, any hand edit of the input (an `input` event — typing,
+Backspace, paste; arrows don't count), or `SILENCE_MS` (6 s) without a result; a session the browser
+ends on its own is restarted with the text so far kept. 🎤 is amber `connecting` from the click
+until the first session's `audiostart` (`onReady`), then red `listening` — speech before that is
+never captured. Only *live* replies are spoken (the chat-start reply
 and `sendMessage` success), never history, draft restore or outbox replay. Each tutor bubble gets
 a ▶ replay button, and corrections render as a `.corrections-card` that is never spoken. The voice
 controls show only while a `spanish-conversation` chat is open. No noam call is ever made for 谈.

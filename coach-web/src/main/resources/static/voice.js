@@ -47,44 +47,96 @@
         try { window.speechSynthesis.cancel(); } catch { }
     }
 
+    // The API has no pause setting: a non-continuous session ends on the first breath,
+    // so the session is continuous and this is the pause that closes the mic instead.
+    const SILENCE_MS = 6000;
+
     /**
      * One utterance of push-to-talk. Interim and final transcripts are the whole
-     * utterance so far; the caller decides where they go. Returns { stop() }.
+     * utterance so far; the caller decides where they go. Listens until stop(),
+     * SILENCE_MS without a result, or a fatal error; a session the browser closes on
+     * its own is restarted with the text so far kept in front. onReady fires once, when
+     * the first session's audio actually flows: words spoken before it are never heard.
+     * Returns { stop() }.
      */
-    function listen({ lang, onInterim, onFinal, onError, onEnd } = {}) {
+    function listen({ lang, onReady, onInterim, onFinal, onError, onEnd } = {}) {
         cancel(); // barge-in: talking over the tutor silences it
-        const rec = new Recognition();
-        rec.lang = lang;
-        rec.interimResults = true;
-        rec.continuous = false;
-        rec.maxAlternatives = 1;
         probeOnDevice(lang);
-        if (onDevice[lang] && 'processLocally' in rec) rec.processLocally = true;
+        let committed = ''; // the text of sessions the browser already closed
+        let latest = '';
+        let ready = false;
+        let done = false;
         let ended = false;
-        rec.onresult = event => {
-            let text = '';
-            let final = false;
-            for (let i = 0; i < event.results.length; i++) {
-                text += event.results[i][0].transcript;
-                final = !!event.results[i].isFinal;
-            }
-            text = text.trim();
-            if (final) onFinal?.(text);
-            else onInterim?.(text);
-        };
-        rec.onerror = event => onError?.(event.error || 'error');
-        rec.onend = () => {
+        let rec;
+        let silenceTimer;
+
+        function finish() {
             if (ended) return;
             ended = true;
+            done = true;
+            clearTimeout(silenceTimer);
             onEnd?.();
-        };
-        try {
-            rec.start();
-        } catch (e) {
-            onError?.(e.name || 'error');
-            rec.onend();
         }
-        return { stop() { try { rec.stop(); } catch { rec.onend(); } } };
+
+        function stop() {
+            done = true;
+            try { rec.stop(); } catch { finish(); }
+        }
+
+        function armSilence() {
+            clearTimeout(silenceTimer);
+            silenceTimer = setTimeout(stop, SILENCE_MS);
+        }
+
+        function start() {
+            rec = new Recognition();
+            rec.lang = lang;
+            rec.interimResults = true;
+            rec.continuous = true;
+            rec.maxAlternatives = 1;
+            if (onDevice[lang] && 'processLocally' in rec) rec.processLocally = true;
+            rec.onaudiostart = () => {
+                if (ready) return;
+                ready = true;
+                onReady?.();
+            };
+            rec.onresult = event => {
+                let text = '';
+                let final = false;
+                for (let i = 0; i < event.results.length; i++) {
+                    text += event.results[i][0].transcript;
+                    final = !!event.results[i].isFinal;
+                }
+                latest = [committed, text.trim()].filter(Boolean).join(' ');
+                armSilence();
+                if (final) onFinal?.(latest);
+                else onInterim?.(latest);
+            };
+            rec.onerror = event => {
+                const error = event.error || 'error';
+                if (error !== 'no-speech') done = true;
+                onError?.(error);
+            };
+            rec.onend = () => {
+                if (done) return finish();
+                committed = latest;
+                start();
+            };
+            try {
+                rec.start();
+            } catch (e) {
+                // Deferred, so the caller never hears of the end before listen() returns.
+                done = true;
+                queueMicrotask(() => {
+                    onError?.(e.name || 'error');
+                    finish();
+                });
+            }
+        }
+
+        armSilence();
+        start();
+        return { stop };
     }
 
     // Markdown would be read out symbol by symbol, and code not at all usefully.
