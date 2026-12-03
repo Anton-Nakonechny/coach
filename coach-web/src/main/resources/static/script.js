@@ -126,7 +126,7 @@ let chatMessages, chatInput, sendButton, modelButtons, effortSelect, effortNote,
     conversationList, clearAllButton, attachButton, fileInput, attachmentStrip,
     composerError, dropOverlay, coachNote, offlineBanner,
     sidebar, coachPanel, sidebarToggle, coachToggle, drawerBackdrop,
-    spanishModeToggle, micButton, speakButton,
+    spanishModeToggle, micButton, speakButton, summaryButton,
     sidebarCollapse, coachCollapse, sidebarRestore, coachRestore;
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -153,6 +153,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     spanishModeToggle  = document.getElementById('spanishModeToggle');
     micButton          = document.getElementById('micButton');
     speakButton        = document.getElementById('speakButton');
+    summaryButton      = document.getElementById('summaryButton');
+    if (summaryButton) summaryButton.innerHTML = SUMMARY_SVG;
     sidebarCollapse   = document.getElementById('sidebarCollapse');
     coachCollapse      = document.getElementById('coachCollapse');
     sidebarRestore     = document.getElementById('sidebarRestore');
@@ -257,6 +259,7 @@ function setupEventListeners() {
     coachRestore.addEventListener('click', () => togglePanelCollapsed('coach'));
     micButton?.addEventListener('click', toggleListening);
     speakButton?.addEventListener('click', toggleAutoSpeak);
+    summaryButton?.addEventListener('click', confirmSummary);
 }
 
 // ── 谈 voice (voice.js) ─────────────────────────────────────────
@@ -289,6 +292,7 @@ function closeMic() {
 // setup screen) silences the tutor and closes the mic.
 function syncVoiceControls() {
     if (!micButton || !speakButton) return;
+    applyComposerVisibility();
     const id = isVoiceChat() ? currentConversationId : null;
     if (id !== voiceChatId) {
         if (voiceChatId) stopVoice();
@@ -297,6 +301,7 @@ function syncVoiceControls() {
     micButton.hidden = !(id && voice?.supported);
     speakButton.hidden = !(id && voice?.canSpeak);
     speakButton.setAttribute('aria-pressed', String(!!voice?.prefs.autoSpeak));
+    syncSummaryButton();
 }
 
 function speakLive(text) {
@@ -345,6 +350,139 @@ function toggleListening() {
             micButton.classList.remove('connecting', 'listening');
         },
     });
+}
+
+// ── 谈 summary (📋✓) ────────────────────────────────────────────
+// One LLM call turns the chat's corrections and taught expressions into a phrase list,
+// stored server-side; the chat is then closed (the server answers 409 to further turns).
+
+// Clipboard + check, sized by CSS (the composer button and the sidebar badge differ).
+const SUMMARY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect><path d="m9 14 2 2 4-4"></path></svg>';
+
+const closedConversations = new Set();   // ids whose summary exists: no more turns
+
+function isClosedChat() {
+    return !!currentConversationId && closedConversations.has(currentConversationId);
+}
+
+// The composer row is hidden for another user's chat (read-only) and for a closed one.
+function applyComposerVisibility() {
+    const composer = document.querySelector('.chat-input-container');
+    if (composer) composer.hidden = !!readOnlyView || isClosedChat();
+}
+
+// Needs at least one user reply besides the opening turn, which is the first user bubble.
+function syncSummaryButton() {
+    if (!summaryButton) return;
+    const replies = chatMessages.querySelectorAll('.message.user').length - 1;
+    summaryButton.hidden = !(isVoiceChat() && !isClosedChat() && !readOnlyView && replies >= 1);
+}
+
+function setConversationClosed(id, closed) {
+    if (closed) closedConversations.add(id);
+    else closedConversations.delete(id);
+    if (closed && id === currentConversationId) {
+        stopVoice();
+        chatInput.value = '';
+        autoResize();
+        clearDraft();
+    }
+    syncVoiceControls();
+}
+
+function plainSummaryLine({ original, phrase, note }) {
+    if (original) return `${original} → ${phrase}`;
+    return note ? `${phrase} — ${note}` : phrase;
+}
+
+function buildSummaryCard(summary) {
+    const card = document.createElement('div');
+    card.className = 'summary-card';
+    const title = document.createElement('div');
+    title.className = 'corrections-title';
+    title.textContent = 'Resumen de la conversación';
+    card.appendChild(title);
+    summary.items.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'correction-row';
+        const strong = document.createElement('strong');
+        strong.textContent = item.phrase;
+        if (item.original) {
+            const del = document.createElement('del');
+            del.textContent = item.original;
+            row.append(del, ' → ', strong);
+        } else {
+            row.appendChild(strong);
+            if (item.note) row.append(' — ', item.note);
+        }
+        card.appendChild(row);
+    });
+    return card;
+}
+
+// Last bubble of a closed chat. No _snapshot (it is not a turn the draft should replay)
+// and no replay button (never spoken).
+function addSummaryMessage(summary) {
+    const messageDiv = document.createElement('div');
+    messageDiv.className = 'message assistant summary-message';
+    const contentDiv = document.createElement('div');
+    contentDiv.className = 'message-content';
+    contentDiv.appendChild(buildSummaryCard(summary));
+    const phrases = summary.items.map(i => i.phrase);
+    const practice = missedButton(phrases, '語', () => practiceSummary(phrases), ['frase', 'frases']);
+    practice.classList.add('summary-practice');
+    contentDiv.appendChild(practice);
+    messageDiv.appendChild(contentDiv);
+    messageDiv.appendChild(buildCopyButton(summary.items.map(plainSummaryLine).join('\n')));
+    chatMessages.appendChild(messageDiv);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    return messageDiv;
+}
+
+function confirmSummary() {
+    const id = currentConversationId;
+    if (!id || isClosedChat()) return;
+    openConfirmModal({
+        title: 'Terminar la conversación',
+        message: 'Se creará el resumen de correcciones y la conversación quedará cerrada.',
+        confirmLabel: 'Resumir',
+        busyLabel: 'Resumiendo…',
+        onConfirm: () => createSummary(id),
+    });
+}
+
+// Throws on failure so the modal shows the reason and the chat stays open.
+async function createSummary(id) {
+    const loading = createLoadingMessage();
+    chatMessages.appendChild(loading);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    try {
+        const response = await apiFetch(`/conversations/${id}/summary`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: currentModel, effort: currentEffort }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.message || 'No se pudo crear el resumen');
+        loading.remove();
+        if (id === currentConversationId) addSummaryMessage(data);
+        setConversationClosed(id, true);
+        loadConversations();
+    } finally {
+        loading.remove();
+    }
+}
+
+// Reopening a closed chat: its summary is the last message and the composer stays away.
+async function loadSummaryInto(id) {
+    try {
+        const response = await apiFetch(`/conversations/${id}/summary`);
+        if (!response.ok || id !== currentConversationId) return;
+        addSummaryMessage(await response.json());
+        setConversationClosed(id, true);
+    } catch (e) {
+        console.error('Failed to load summary:', e);
+    }
 }
 
 function buildReplayButton(content) {
@@ -1692,6 +1830,7 @@ async function sendMessage() {
             addMessage(data.answer, 'assistant', null, data.sentences, data.question, data.corrections);
             speakLive(data.answer);
             activateQuiz();
+            syncSummaryButton();
             // A 谈 chat's caption changes once the server captures its topic, and
             // only the server knows which turn did — so every turn refreshes it.
             if (isNew || isVoiceChat()) loadConversations();
@@ -1915,12 +2054,12 @@ async function checkWords(setId, rows, checkBtn) {
 }
 
 // A result button whose grammar agrees with the miss count (1 → "la falla", N → "las N fallas").
-function missedButton(missed, glyph, onClick) {
+function missedButton(missed, glyph, onClick, [one, many] = ['falla', 'fallas']) {
     const btn = document.createElement('button');
     btn.className = 'topic-button';
     const prefix = missed.length === 1
-        ? 'Practicar la falla en modo '
-        : `Practicar las ${missed.length} fallas en modo `;
+        ? `Practicar la ${one} en modo `
+        : `Practicar las ${missed.length} ${many} en modo `;
     btn.innerHTML = `${prefix}<span data-tooltip="${GLYPH_LABELS[glyph] || ''}">${glyph}</span>`;
     btn.addEventListener('click', onClick);
     return btn;
@@ -1936,7 +2075,20 @@ function retryMissedInWords(words) {
 }
 
 async function practiceMissed(words) {
-    const wordStr = words.join(', ');
+    // preserveNoamSource: this conversation carries the SAME missed words a
+    // noam-sourced 字 quiz just graded, and the user is expected to return to
+    // 字 — openConversation's setSpanishMode('language') must not wipe the
+    // lexemeId cache that return trip needs (noam.js Hook #2).
+    await seedLanguageChat(words.join(', '), { preserveNoamSource: true });
+}
+
+// One phrase per line: phrases may contain commas, and the server inserts the text verbatim.
+function practiceSummary(phrases) {
+    return seedLanguageChat(phrases.join('\n'));
+}
+
+// Starts a persisted 語 chat seeded with the given text.
+async function seedLanguageChat(wordStr, openOpts) {
     chatInput.disabled = true;
     sendButton.disabled = true;
     const loadingMessage = createLoadingMessage();
@@ -1957,11 +2109,7 @@ async function practiceMissed(words) {
         if (!resp.ok) throw new Error(data.message || 'Failed to start practice');
         loadingMessage.remove();
         await loadConversations();
-        // preserveNoamSource: this conversation carries the SAME missed words a
-        // noam-sourced 字 quiz just graded, and the user is expected to return to
-        // 字 — openConversation's setSpanishMode('language') must not wipe the
-        // lexemeId cache that return trip needs (noam.js Hook #2).
-        await openConversation(data.conversationId, { preserveNoamSource: true });
+        await openConversation(data.conversationId, openOpts);
     } catch (err) {
         loadingMessage.remove();
         addError(err);
@@ -2445,7 +2593,7 @@ function setReadOnly(view) {
         banner.textContent = view ? `Read-only: ${view.ownerEmail || view.ownerId}` : '';
         banner.hidden = !view;
     }
-    document.querySelector('.chat-input-container').hidden = !!view;
+    applyComposerVisibility();
     // 文 may already be disabled by noam.js (noam unreachable), so the glyphs get
     // back exactly the state they had, not a blanket enable.
     spanishModeToggle.querySelectorAll('.mode-btn').forEach(b => {
@@ -2522,6 +2670,14 @@ async function loadConversations() {
                 btn.textContent = item.preview;
             }
             btn.title = btn.textContent;
+            if (item.summarized) {
+                const badge = document.createElement('span');
+                badge.className = 'summary-badge';
+                badge.setAttribute('aria-label', 'Resumida');
+                badge.title = 'Resumida';
+                badge.innerHTML = SUMMARY_SVG;
+                btn.appendChild(badge);
+            }
             btn.dataset.id = item.conversationId;
             if (item.ownerId && ownerFilter === 'all') {
                 const owner = document.createElement('span');
@@ -2612,6 +2768,7 @@ async function openConversation(conversationId, opts) {
         // conversation from history, a reload) keeps controls absent as intended.
         if (opts && opts.preserveJavaFlow) javaAwaitingQuestion = true;
         activateQuiz();
+        if (coach === CONVERSATION_SLUG) await loadSummaryInto(conversationId);
     } catch (e) {
         console.error(e);
         coachNote.textContent = 'Failed to load conversation — refresh or click it in the sidebar.';

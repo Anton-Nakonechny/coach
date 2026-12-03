@@ -10,6 +10,14 @@ const { MODELS_RESPONSE } = require('./fixtures');
 const CONVERSATION_ID = 'conv-1';
 const OPENING = 'Hola, ¿qué tal? ¿Cómo te ha ido el día?';
 const OPENING_INSTRUCTION = 'Empieza la conversación.';
+const SUMMARY = {
+    items: [
+        { original: 'la cantidad calorías', phrase: 'la cantidad de calorías', note: '' },
+        { original: 'refería de frase', phrase: 'me refería a la frase', note: '' },
+        { original: '', phrase: 'tener mono de algo', note: 'tener muchísimas ganas de algo' },
+    ],
+    model: 'sonnet-4-6', effort: 'medium', ts: '2026-12-03T10:00:00Z',
+};
 const CORRECTION = { original: 'yo he ido', corrected: 'fui', explanation: 'Con «ayer» se usa el indefinido.' };
 
 async function fakeSpeech(page, { recognition = true } = {}) {
@@ -50,9 +58,10 @@ async function fakeSpeech(page, { recognition = true } = {}) {
  * built from the same state, so the sidebar row, conversationCoach and a reopened pane
  * all agree, like the server. `existing` seeds a conversation already on disk.
  */
-async function setup(page, { existing = false, recognition = true } = {}) {
+async function setup(page, { existing = false, recognition = true, summary = null, summaryStatus = 200 } = {}) {
     await fakeSpeech(page, { recognition });
-    const state = { posts: [], started: existing, preview: '🇪🇸 Conversación', history: [], turns: 0 };
+    const state = { posts: [], started: existing, preview: '🇪🇸 Conversación', history: [], turns: 0,
+        summary, summaryStatus, summaryPosts: [] };
     if (existing) {
         state.history = [
             { role: 'user', content: OPENING_INSTRUCTION },
@@ -71,16 +80,43 @@ async function setup(page, { existing = false, recognition = true } = {}) {
         route.fulfill({
             contentType: 'application/json',
             body: JSON.stringify(state.started
-                ? [{ conversationId: CONVERSATION_ID, coachType: 'spanish-conversation', preview: state.preview }]
+                ? [{ conversationId: CONVERSATION_ID, coachType: 'spanish-conversation', preview: state.preview,
+                    summarized: !!state.summary },
+                    ...(summary ? [{ conversationId: 'other', coachType: 'spanish', preview: '🇪🇸 Ser y estar', summarized: false }] : [])]
                 : []),
         })
     );
+    await page.route('**/api/conversations/practice-1', route =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify([
+            { role: 'user', content: 'la cantidad de calorías' },
+            { role: 'assistant', content: 'Vamos a practicar.', corrections: null }]) })
+    );
+    await page.route(`**/api/conversations/${CONVERSATION_ID}/summary`, route => {
+        if (route.request().method() === 'POST') {
+            state.summaryPosts.push(JSON.parse(route.request().postData()));
+            if (state.summaryStatus !== 200)
+                return route.fulfill({ status: state.summaryStatus, contentType: 'application/json',
+                    body: JSON.stringify({ message: 'Summary exploded' }) });
+            state.summary = SUMMARY;
+            return route.fulfill({ contentType: 'application/json', body: JSON.stringify(SUMMARY) });
+        }
+        return state.summary
+            ? route.fulfill({ contentType: 'application/json', body: JSON.stringify(state.summary) })
+            : route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ message: 'No summary' }) });
+    });
     await page.route(`**/api/conversations/${CONVERSATION_ID}`, route =>
         route.fulfill({ contentType: 'application/json', body: JSON.stringify(state.history) })
     );
     await page.route('**/api/chat', route => {
         const body = JSON.parse(route.request().postData());
         state.posts.push(body);
+        if (body.coachType === 'spanish') {
+            return route.fulfill({ contentType: 'application/json',
+                body: JSON.stringify({ conversationId: 'practice-1', answer: 'Vamos a practicar.', corrections: null }) });
+        }
+        if (state.summary && body.conversationId)
+            return route.fulfill({ status: 409, contentType: 'application/json',
+                body: JSON.stringify({ message: 'Conversation is closed' }) });
         let answer, corrections;
         if (body.coachType === 'spanish-conversation') {
             state.started = true;
@@ -585,4 +621,150 @@ test('voiceJs_source_hasNoRegexLookbehind', async ({ request }) => {
     // Safari < 16.4 can't parse a lookbehind: the whole file would fail to load.
     const source = await (await request.get('/voice.js')).text();
     expect(source).not.toMatch(/\(\?<[=!]/);
+});
+
+// ── Summary (📋✓): LLM recap of the corrections, closes the chat, seeds 語 practice ──
+
+async function openExistingChat(page) {
+    await page.click('.conversation-item[data-id="conv-1"]');
+    await expect(page.locator('.message.assistant').last()).toBeVisible();
+}
+
+test('summaryButton_freshChatOnlyOpening_hidden', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await expect(page.locator('#micButton')).toBeVisible();
+    await expect(page.locator('#summaryButton')).toBeHidden();
+});
+
+test('summaryButton_afterOneReply_visibleAndHiddenIn語', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.fill('#chatInput', 'ayer fui al trabajo');
+    await page.click('#sendButton');
+    await expect(page.locator('.message.assistant').last()).toContainText('Respuesta 1');
+
+    await expect(page.locator('#summaryButton')).toBeVisible();
+    await page.click('button.mode-btn[data-mode="language"]');
+    await expect(page.locator('#summaryButton')).toBeHidden();
+});
+
+test('summaryButton_noSpeechRecognition_stillVisible', async ({ page }) => {
+    await setup(page, { existing: true, recognition: false });
+    await openExistingChat(page);
+    await expect(page.locator('#micButton')).toBeHidden();
+    await expect(page.locator('#summaryButton')).toBeVisible();
+});
+
+test('summaryButton_cancelModal_sendsNothing', async ({ page }) => {
+    const state = await setup(page, { existing: true });
+    await openExistingChat(page);
+
+    await page.click('#summaryButton');
+    await expect(page.locator('.noam-confirm-modal')).toContainText('Terminar la conversación');
+    await page.click('.noam-confirm-modal button:has-text("Cancelar")');
+
+    await expect(page.locator('.noam-confirm-modal')).toHaveCount(0);
+    expect(state.summaryPosts).toHaveLength(0);
+    await expect(page.locator('.chat-input-container')).toBeVisible();
+});
+
+test('summaryButton_confirm_postsModelEffortRendersCardAndClosesChat', async ({ page }) => {
+    const state = await setup(page, { existing: true });
+    await openExistingChat(page);
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect.poll(() => state.summaryPosts.length).toBe(1);
+    expect(state.summaryPosts[0]).toEqual({ model: 'sonnet-4-6', effort: 'medium' });
+    const card = page.locator('.summary-card');
+    await expect(card).toContainText('Resumen de la conversación');
+    await expect(card.locator('.correction-row')).toHaveCount(3);
+    await expect(card.locator('.correction-row').first().locator('del')).toHaveText('la cantidad calorías');
+    await expect(card.locator('.correction-row').first().locator('strong')).toHaveText('la cantidad de calorías');
+    await expect(card.locator('.correction-row').last().locator('strong')).toHaveText('tener mono de algo');
+    await expect(card.locator('.correction-row').last()).toContainText('tener muchísimas ganas de algo');
+    await expect(page.locator('.chat-input-container')).toBeHidden();
+    await expect(page.locator('#summaryButton')).toBeHidden();
+    await expect(page.locator('.message:has(.summary-card) .replay-button')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Practicar las 3 frases en modo 語' })).toBeVisible();
+    await expect(page.locator('.noam-confirm-modal')).toHaveCount(0);
+});
+
+test('summaryButton_confirm_sidebarItemGainsBadge', async ({ page }) => {
+    await setup(page, { existing: true });
+    await openExistingChat(page);
+    await expect(page.locator('.conversation-item[data-id="conv-1"] .summary-badge')).toHaveCount(0);
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect(page.locator('.conversation-item[data-id="conv-1"] .summary-badge')).toHaveCount(1);
+});
+
+test('summaryPracticeButton_click_seedsSpanishChatWithPhrasesOnePerLine', async ({ page }) => {
+    const state = await setup(page, { existing: true, summary: SUMMARY });
+    await openExistingChat(page);
+
+    await page.getByRole('button', { name: 'Practicar las 3 frases en modo 語' }).click();
+
+    await expect.poll(() => state.posts.length).toBe(1);
+    expect(state.posts[0]).toMatchObject({
+        coachType: 'spanish',
+        message: 'la cantidad de calorías\nme refería a la frase\ntener mono de algo',
+    });
+    await expect(page.locator('.message.assistant').last()).toContainText('Vamos a practicar.');
+});
+
+test('openConversation_summarized_rendersSummaryLastAndHidesComposer', async ({ page }) => {
+    await setup(page, { existing: true, summary: SUMMARY });
+    await openExistingChat(page);
+
+    await expect(page.locator('.message').last().locator('.summary-card')).toBeVisible();
+    await expect(page.locator('.chat-input-container')).toBeHidden();
+    await expect(page.locator('#summaryButton')).toBeHidden();
+    await expect(page.locator('#micButton')).toBeHidden();
+});
+
+test('openConversation_afterSummarized_otherModeRestoresComposer', async ({ page }) => {
+    await setup(page, { existing: true, summary: SUMMARY });
+    await openExistingChat(page);
+    await expect(page.locator('.chat-input-container')).toBeHidden();
+
+    await page.click('button.mode-btn[data-mode="language"]');
+
+    await expect(page.locator('.chat-input-container')).toBeVisible();
+});
+
+test('openConversation_notSummarized_summaryMissIsIgnored', async ({ page }) => {
+    await setup(page, { existing: true });
+    await openExistingChat(page);
+
+    await expect(page.locator('.summary-card')).toHaveCount(0);
+    await expect(page.locator('.chat-input-container')).toBeVisible();
+});
+
+test('sidebar_summarizedItem_showsBadgeAfterTopicTextOthersDont', async ({ page }) => {
+    await setup(page, { existing: true, summary: SUMMARY });
+
+    const item = page.locator('.conversation-item[data-id="conv-1"]');
+    await expect(item.locator('.summary-badge')).toHaveCount(1);
+    expect(await item.evaluate(el => el.lastElementChild.classList.contains('summary-badge')
+        && el.firstChild.nodeType === Node.TEXT_NODE)).toBe(true);
+    await expect(page.locator('.conversation-item[data-id="other"] .summary-badge')).toHaveCount(0);
+});
+
+test('summaryButton_postFails_showsErrorInModalAndKeepsChatOpen', async ({ page }) => {
+    const state = await setup(page, { existing: true, summaryStatus: 500 });
+    await openExistingChat(page);
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect(page.locator('.noam-modal-error')).toContainText('Summary exploded');
+    expect(state.summaryPosts).toHaveLength(1);
+    await expect(page.locator('.summary-card')).toHaveCount(0);
+    await expect(page.locator('.chat-input-container')).toBeVisible();
+    await expect(page.locator('#summaryButton')).toBeVisible();
 });
