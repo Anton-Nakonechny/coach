@@ -4,5 +4,6 @@ package com.coach.web.dto;
 public record ConversationItem(
         String conversationId,
         String preview,
-        String coachType
+        String coachType,
+        boolean summarized
 ) { }

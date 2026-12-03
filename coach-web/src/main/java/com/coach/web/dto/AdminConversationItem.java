@@ -14,5 +14,6 @@ public record AdminConversationItem(
         String conversationId,
         String preview,
         String coachType,
+        boolean summarized,
         Instant updatedAt
 ) { }
