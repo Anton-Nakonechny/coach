@@ -182,6 +182,23 @@ and `sendMessage` success), never history, draft restore or outbox replay. Each 
 a ▶ replay button, and corrections render as a `.corrections-card` that is never spoken. The voice
 controls show only while a `spanish-conversation` chat is open. No noam call is ever made for 谈.
 
+**Summary (📋✓ button).** After the confirm modal, `POST /api/conversations/{id}/summary`
+(`web/ConversationSummaryController`, body `{model?, effort?}`) makes one extra LLM call: the whole
+chat is rendered by `CoachService.conversationTranscript` (`Estudiante:`/`Tutor:` lines, the synthetic
+opening skipped, `===CORRECCIONES===` blocks kept) and sent as a **single user message** with
+`SPANISH_CONVERSATION_SUMMARY_SYSTEM`, so the call is decoupled from the tutor persona.
+`ConversationSummaryParser` turns the lines into `SummaryItem(original, phrase, note)`:
+`original → phrase` is a correction, `phrase — note` a taught expression (the prompt asks for 2–3
+topic phrases when there is nothing else). The result is stored in the sidecar `<id>.summary.jsonl`
+and is idempotent (a repeat POST returns it with no LLM call); an LLM failure saves nothing, so the
+chat stays open. `GET` returns it or 404 `No summary`. Once a summary exists the chat is **closed**:
+`POST /api/chat` on it → 409 `Conversation is closed` (`ConversationClosedException`), and the
+client hides the composer. The client's 語 button seeds a new chat with the `phrase` of each item,
+one per line (`seedLanguageChat`, shared with `practiceMissed`). Gotchas: `conversationFiles()` skips
+`*.summary.jsonl`, and an id ending in `.summary` is treated as nonexistent so it can't alias the
+sidecar; archiving a summarized chat writes `archive/<id>.zip` with both files. `ConversationItem` /
+`AdminConversationItem` carry `summarized`, from which the client draws the sidebar badge.
+
 ## The noam boundary
 
 - **`noam/NoamGateway`** — the only class in `coach-web` that talks to noam (write-backs
