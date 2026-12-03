@@ -148,6 +148,38 @@ class ConversationReplyParserTest {
     }
 
     @Test
+    void parse_topicMarkerMidLine_splitsSpokenTextFromTopic() {
+        var reply = ConversationReplyParser.parse("¿Te gusta viajar? ===TEMA=== Viajes");
+
+        assertThat(reply).isEqualTo(new ConversationReply("¿Te gusta viajar?", List.of(), "Viajes"));
+    }
+
+    @Test
+    void parse_markersWithInnerSpacesEmphasisAndLowercase_recognised() {
+        var answer = """
+                Vale, ¿y después?
+                **=== Correcciones ===**
+                yo sabo → yo sé — irregular
+                == tema ==
+                Verbos
+                """;
+
+        var reply = ConversationReplyParser.parse(answer);
+
+        assertThat(reply).isEqualTo(new ConversationReply(
+                "Vale, ¿y después?", List.of(new CorrectionItem("yo sabo", "yo sé", "irregular")), "Verbos"));
+    }
+
+    @Test
+    void parse_moreNaturalCorrection_stripsLabelFromCorrected() {
+        var reply = ConversationReplyParser.parse(
+                "Vale.\n===CORRECCIONES===\nestoy bien → más natural: todo bien — más coloquial\n===TEMA===\nSaludos");
+
+        assertThat(reply.corrections()).containsExactly(
+                new CorrectionItem("estoy bien", "todo bien", "más coloquial"));
+    }
+
+    @Test
     void parse_nullOrEmpty_neverThrows() {
         assertThat(ConversationReplyParser.parse(null).spokenText())
                 .isEqualTo(ConversationReplyParser.NO_SPOKEN_TEXT_PLACEHOLDER);

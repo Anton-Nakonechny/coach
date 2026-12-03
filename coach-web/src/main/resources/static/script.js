@@ -979,7 +979,10 @@ async function onCoachSelected(value) {
         } else if (spanishMode === 'documents') {
             enterNoamSetup();
         } else if (spanishMode === 'conversation') {
-            startSpanishConversation();
+            // Only an explicit 谈 click starts a (billed) conversation: the radio,
+            // left on 谈 by an earlier chat, falls back to the 語 setup screen.
+            setSpanishMode('language');
+            enterSpanishSetup();
         } else {
             enterSpanishSetup();
         }
@@ -1050,14 +1053,23 @@ async function startCoachChat(body, errorLabel, openOpts, onFailure) {
 
 // 谈: no topic screen — the tutor opens the conversation straight away, and that
 // opening is the first live reply, so it is read aloud.
+// A second 谈 tap while the first start is in flight would mint a second chat.
+let conversationStarting = false;
+
 async function startSpanishConversation() {
-    const data = await startCoachChat({
-        message: '',
-        coachType: CONVERSATION_SLUG,
-        model: currentModel,
-        effort: currentEffort,
-    }, 'Failed to start conversation');
-    if (data && data.conversationId === currentConversationId) speakLive(data.answer);
+    if (conversationStarting) return;
+    conversationStarting = true;
+    try {
+        const data = await startCoachChat({
+            message: '',
+            coachType: CONVERSATION_SLUG,
+            model: currentModel,
+            effort: currentEffort,
+        }, 'Failed to start conversation');
+        if (data && data.conversationId === currentConversationId) speakLive(data.answer);
+    } finally {
+        conversationStarting = false;
+    }
 }
 
 async function enterSpanishSetup() {

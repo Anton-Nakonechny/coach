@@ -510,3 +510,79 @@ test('conversationTurn_success_reloadsSidebarShowingNewCaption', async ({ page }
 
     await expect(item).toHaveText('🇪🇸 🎤 Trabajo remoto');
 });
+
+test('micButton_permissionPromptLongerThanSilence_staysConnecting', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__holdAudio = true; });
+
+    await page.click('#micButton');
+    await page.clock.runFor(7000);
+    await expect(page.locator('#micButton')).toHaveClass(/connecting/);
+
+    await lastRecognition(page, 'audioStart');
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui');
+});
+
+test('conversationGlyph谈_doubleClick_startsOneChat', async ({ page }) => {
+    const state = await setup(page);
+    // Hold the start POST so the second click lands while the first is in flight.
+    await page.route('**/api/chat', async route => {
+        await new Promise(r => setTimeout(r, 300));
+        await route.fallback();
+    });
+
+    await page.dblclick('button.mode-btn[data-mode="conversation"]');
+
+    await expect(page.locator('.message.assistant').last()).toContainText(OPENING);
+    await page.waitForTimeout(500);
+    expect(state.posts).toHaveLength(1);
+});
+
+test('espanolRadio_afterLeaving谈Chat_showsSetupWithoutStartingChat', async ({ page }) => {
+    const state = await setup(page, { existing: true });
+    await page.click('.conversation-item');
+    await expect(page.locator('button.mode-btn[data-mode="conversation"]')).toHaveClass(/active/);
+
+    await page.click('input[name="coach"][value="none"]');
+    await page.click('input[name="coach"][value="spanish"]');
+
+    await expect(page.locator('#topicGrid')).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(state.posts).toHaveLength(0);
+    await expect(page.locator('button.mode-btn[data-mode="language"]')).toHaveClass(/active/);
+});
+
+test('liveReply_whileOlderReplyPlaying_cancelsItFirst', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await expect.poll(() => spokenText(page)).toContain('Hola');
+
+    const before = await cancelled(page);
+    await page.fill('#chatInput', 'Muy bien');
+    await page.click('#sendButton');
+
+    await expect.poll(() => spokenText(page)).toContain('Respuesta 1.');
+    expect(await cancelled(page)).toBeGreaterThan(before);
+});
+
+test('liveReply_multiSentence_queuesOneUtterancePerSentence', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__spoken = []; });
+
+    await page.fill('#chatInput', 'Muy bien');
+    await page.click('#sendButton');
+
+    await expect.poll(() => page.evaluate(() => window.__spoken.map(s => s.text)))
+        .toEqual(['Respuesta 1.', '¿Y qué más?']);
+});
+
+test('voiceJs_source_hasNoRegexLookbehind', async ({ request }) => {
+    // Safari < 16.4 can't parse a lookbehind: the whole file would fail to load.
+    const source = await (await request.get('/voice.js')).text();
+    expect(source).not.toMatch(/\(\?<[=!]/);
+});

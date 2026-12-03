@@ -54,7 +54,8 @@
     /**
      * One utterance of push-to-talk. Interim and final transcripts are the whole
      * utterance so far; the caller decides where they go. Listens until stop(),
-     * SILENCE_MS without a result, or a fatal error; a session the browser closes on
+     * SILENCE_MS without a result (counted from the first audio, never during a
+     * permission prompt), or a fatal error; a session the browser closes on
      * its own is restarted with the text so far kept in front. onReady fires once, when
      * the first session's audio actually flows: words spoken before it are never heard.
      * Returns { stop() }.
@@ -96,6 +97,7 @@
             rec.maxAlternatives = 1;
             if (onDevice[lang] && 'processLocally' in rec) rec.processLocally = true;
             rec.onaudiostart = () => {
+                armSilence();
                 if (ready) return;
                 ready = true;
                 onReady?.();
@@ -134,7 +136,6 @@
             }
         }
 
-        armSilence();
         start();
         return { stop };
     }
@@ -151,10 +152,11 @@
     }
 
     // Chrome silently cuts an utterance off after about 15 s, so a reply is queued
-    // sentence by sentence.
+    // sentence by sentence. No lookbehind: Safari < 16.4 can't even parse one.
     function sentences(text) {
         return sanitize(text)
-            .split(/\n+|(?<=[.?!…])\s+/)
+            .replace(/([.?!…])\s+/g, '$1\n')
+            .split(/\n+/)
             .map(s => s.replace(/\s+/g, ' ').trim())
             .filter(Boolean);
     }
@@ -168,8 +170,10 @@
         return voices.find(v => norm(v).startsWith(exact)) || voices.find(v => norm(v).startsWith(base)) || null;
     }
 
+    // A new reply replaces whatever is still being read, so speech never lags the screen.
     function speak(text, lang) {
         if (!canSpeak) return;
+        cancel();
         const voice = pickVoice(lang);
         sentences(text).forEach(sentence => {
             const utterance = new SpeechSynthesisUtterance(sentence);

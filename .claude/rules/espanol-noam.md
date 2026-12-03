@@ -143,7 +143,8 @@ A fourth glyph in the same `#spanishModeToggle`, but **its own coach type**,
 `SPANISH` branch (verdicts → noam, `SentenceParser`, topics, 字 seeding) stays untouched and
 an English twin can be added later as a second type + persona. Clicking 谈 POSTs
 `/api/chat {coachType:'spanish-conversation', message:''}` right away (no topic screen;
-a message, topic or files → 400). `startSpanishConversation()` stores
+a message, topic or files → 400). Only that explicit click starts one (a second tap while it is
+in flight is ignored); the Español radio, even when left on 谈, falls back to the 語 setup screen. `startSpanishConversation()` stores
 `CoachMeta(SPANISH_CONVERSATION, null, null)`, and the first user turn is
 `SPANISH_CONVERSATION_OPENING_INSTRUCTION` ("Empieza la conversación."). Every turn's system
 prompt is `SPANISH_CONVERSATION_PERSONA` alone (never `SPANISH_VERDICT_INSTRUCTION`). The persona
@@ -154,7 +155,8 @@ about half the time), never repeat a topic, never correct out loud.
 Reply format: spoken text, an optional `===CORRECCIONES===` block (≤ 3 lines
 `original → corregido — explicación`, only when the user's last message has real errors,
 ignoring speech-recognition noise), then a mandatory last `===TEMA===` line naming the current
-topic in 1–2 words. `coach/ConversationReplyParser` (pure, never throws) splits it into
+topic in 1–2 words. The parser also accepts drifted markers (`=== Tema ===`, `**…**`, glued
+mid-line) and strips a `más natural:` label from a correction. `coach/ConversationReplyParser` (pure, never throws) splits it into
 `ConversationReply(spokenText, corrections, topic)`. **Unlike 語's verdicts, which are stripped
 before persisting, the raw reply is persisted** so the model keeps seeing its own format in
 the resent history; `ChatController` and `ConversationHistory.load` derive `answer`/`content` =
@@ -171,7 +173,8 @@ Client: `voice.js` (`window.coachVoice`, see root `CLAUDE.md`) gives push-to-tal
 transcript lands in the input box after any typed prefix and is **never auto-sent**) and a 🔊
 auto-speak toggle (`coach.voice.autoSpeak`). The mic is a `continuous` session that closes
 only on a second 🎤 tap, Send, any hand edit of the input (an `input` event — typing,
-Backspace, paste; arrows don't count), or `SILENCE_MS` (6 s) without a result; a session the browser
+Backspace, paste; arrows don't count), or `SILENCE_MS` (6 s) without a result, counted from `audiostart` so a slow permission prompt
+never closes it; a session the browser
 ends on its own is restarted with the text so far kept. 🎤 is amber `connecting` from the click
 until the first session's `audiostart` (`onReady`), then red `listening` — speech before that is
 never captured. Only *live* replies are spoken (the chat-start reply
