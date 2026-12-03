@@ -1,11 +1,11 @@
 package com.coach.web.dto;
 
-import com.coach.model.ModelKey;
+import java.util.List;
+
 import com.coach.dto.CorrectionItem;
 import com.coach.dto.QuizQuestion;
 import com.coach.dto.SentenceItem;
-
-import java.util.List;
+import com.coach.model.ModelKey;
 
 /**
  * One stored message as returned by the history endpoint. {@code corrections} is set (possibly

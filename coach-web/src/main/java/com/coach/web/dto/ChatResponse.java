@@ -1,11 +1,11 @@
 package com.coach.web.dto;
 
-import com.coach.model.ModelKey;
+import java.util.List;
+
 import com.coach.dto.CorrectionItem;
 import com.coach.dto.QuizQuestion;
 import com.coach.dto.SentenceItem;
-
-import java.util.List;
+import com.coach.model.ModelKey;
 
 /**
  * Response for a completed chat turn. {@code corrections} is a list (possibly empty) for a

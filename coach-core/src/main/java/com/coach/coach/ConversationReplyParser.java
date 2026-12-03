@@ -32,6 +32,11 @@ public final class ConversationReplyParser {
             "a", "al", "con", "de", "del", "en", "el", "la", "los", "las", "un", "una",
             "y", "e", "o", "u", "por", "para", "sin", "sobre", "entre");
 
+    // The model's marker drifts ("=== Tema ===", "**===TEMA===**", glued to the spoken line):
+    // every variant is rewritten to the canonical marker on a line of its own before splitting.
+    private static final Pattern LOOSE_MARKER =
+            Pattern.compile("(?iu)[*_]*\\s*={2,}\\s*(CORRECCIONES|TEMA)\\s*={2,}\\s*[*_]*");
+    private static final Pattern MORE_NATURAL_LABEL = Pattern.compile("(?iu)^m[aá]s natural\\s*:\\s*");
     private static final Pattern ARROW = Pattern.compile("\\s*(?:→|->)\\s*");
     private static final Pattern EXPLANATION_SEPARATOR = Pattern.compile("(?:^|\\s+)[-–—]\\s+");
     private static final Pattern LIST_MARKER = Pattern.compile("^[-*•]\\s+");
@@ -45,7 +50,7 @@ public final class ConversationReplyParser {
 
     public static ConversationReply parse(String answer) {
         if (answer == null) return new ConversationReply(NO_SPOKEN_TEXT_PLACEHOLDER, List.of(), null);
-        var lines = answer.split("\\R", -1);
+        var lines = normalizeMarkers(answer).split("\\R", -1);
         int correctionsIdx = indexOf(lines, CORRECTIONS_MARKER);
         int topicIdx = indexOf(lines, TOPIC_MARKER);
         if (correctionsIdx == -1 && topicIdx == -1)
@@ -61,6 +66,11 @@ public final class ConversationReplyParser {
                 : corrections(Arrays.copyOfRange(lines, correctionsIdx + 1, correctionsEnd));
         var topic = topicIdx == -1 ? null : topic(Arrays.copyOfRange(lines, topicIdx + 1, lines.length));
         return new ConversationReply(spokenOrPlaceholder(spoken), corrections, topic);
+    }
+
+    private static String normalizeMarkers(String answer) {
+        return LOOSE_MARKER.matcher(answer)
+                .replaceAll(m -> "\n===" + m.group(1).toUpperCase(Locale.ROOT) + "===\n");
     }
 
     private static int indexOf(String[] lines, String marker) {
@@ -82,9 +92,9 @@ public final class ConversationReplyParser {
             if (sides.length < 2) continue;
             var original = sides[0].trim();
             var rest = EXPLANATION_SEPARATOR.split(sides[1], 2);
-            var corrected = rest[0].trim();
+            var corrected = MORE_NATURAL_LABEL.matcher(rest[0].trim()).replaceFirst("");
             if (original.isEmpty() || corrected.isEmpty()) continue;
-            var explanation = rest.length == 2 && !rest[1].isBlank() ? rest[1].trim() : null;
+            var explanation = rest.length < 2 || rest[1].isBlank() ? null : rest[1].trim();
             items.add(new CorrectionItem(original, corrected, explanation));
         }
         return List.copyOf(items);
