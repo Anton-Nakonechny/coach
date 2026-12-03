@@ -16,6 +16,6 @@ module.exports = defineConfig({
             + `&& SERVER_PORT=${port} mvn -pl coach-web -q -ntp spring-boot:run`,
         url: `http://localhost:${port}/api/models`,
         reuseExistingServer: true,
-        timeout: 120_000,
+        timeout: 240_000,
     },
 });

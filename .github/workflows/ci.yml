@@ -57,6 +57,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps
+      # Build the reactor up front (not quiet) so the webServer's own `install` is a
+      # fast no-op and its timeout window covers only the app boot, not the build.
+      - run: mvn --batch-mode -pl coach-web -am -DskipTests install
       # Playwright's webServer boots the Spring app via `mvn spring-boot:run`;
       # the specs stub the API routes, so no ANTHROPIC_API_KEY is needed.
       - run: npx playwright test
