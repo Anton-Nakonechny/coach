@@ -206,6 +206,9 @@ function setupEventListeners() {
             sendMessage();
         }
     });
+    // Editing by hand takes over from the mic; the transcript only fills by assignment,
+    // which fires no input event, so this never closes it on its own.
+    chatInput.addEventListener('input', closeMic);
     chatInput.addEventListener('input', autoResize);
     chatInput.addEventListener('input', saveDraftSoon);
     chatInput.addEventListener('paste', handlePaste);
@@ -268,8 +271,18 @@ function isVoiceChat() {
 }
 
 function stopVoice() {
-    listening?.stop();
+    closeMic();
     voice?.cancel();
+}
+
+// Detaches the session first: Chrome may still flush a result after stop(), and it must
+// not refill a composer that was just sent or belongs to a chat left behind.
+function closeMic() {
+    const mic = listening;
+    if (!mic) return;
+    listening = null;
+    micButton?.classList.remove('connecting', 'listening');
+    mic.stop();
 }
 
 // Shown only while a 谈 chat is open; leaving it (another chat, another coach, a
@@ -305,13 +318,19 @@ function toggleListening() {
     // Whatever was typed before stays in front of the transcript.
     const prefix = chatInput.value.trimEnd();
     const fill = text => {
+        if (listening !== session) return;
         chatInput.value = prefix && text ? `${prefix} ${text}` : prefix || text;
         autoResize();
     };
     composerError.textContent = '';
-    micButton.classList.add('listening');
-    listening = voice.listen({
+    // Amber until the browser's audio actually flows, so nobody talks into a closed mic.
+    micButton.classList.add('connecting');
+    const session = listening = voice.listen({
         lang: CONVERSATION_LANG,
+        onReady: () => {
+            if (listening !== session) return;
+            micButton.classList.replace('connecting', 'listening');
+        },
         onInterim: fill,
         onFinal: text => { fill(text); saveDraftSoon(); },
         onError: error => {
@@ -321,8 +340,9 @@ function toggleListening() {
                 : `Error del micrófono: ${error}`;
         },
         onEnd: () => {
+            if (listening !== session) return;
             listening = null;
-            micButton.classList.remove('listening');
+            micButton.classList.remove('connecting', 'listening');
         },
     });
 }
@@ -1557,6 +1577,8 @@ async function sendMessage() {
         composerError.textContent = 'Elige un documento primero';
         return;
     }
+
+    closeMic();
 
     // Snapshot & clear before anything async
     const attachmentsSnapshot = [...pendingAttachments];

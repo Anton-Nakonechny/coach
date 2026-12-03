@@ -17,15 +17,22 @@ async function fakeSpeech(page, { recognition = true } = {}) {
         window.__rec = [];
         class FakeRecognition {
             constructor() { window.__rec.push(this); }
-            start() { this.started = true; }
+            // The mic opens a moment after start(); __holdAudio keeps it closed until audioStart().
+            start() {
+                this.started = true;
+                if (!window.__holdAudio) queueMicrotask(() => this.audioStart());
+            }
+            audioStart() { this.onaudiostart?.(); }
             stop() { this.onend?.(); }
             abort() { this.onend?.(); }
+            // Continuous mode: a final result does not end the session.
             emit(text, isFinal) {
                 const r = [{ transcript: text }];
                 r.isFinal = isFinal;
                 this.onresult?.({ resultIndex: 0, results: [r] });
-                if (isFinal) this.onend?.();
             }
+            // The browser closing the session on its own (a long pause, a network blip).
+            end() { this.onend?.(); }
             fail(error) { this.onerror?.({ error }); this.onend?.(); }
         }
         window.SpeechRecognition = window.webkitSpeechRecognition = withRecognition ? FakeRecognition : undefined;
@@ -133,6 +140,7 @@ test('micButton_finalResult_fillsInputWithoutSending', async ({ page }) => {
     await lastRecognition(page, 'emit', 'ayer fui al trabajo', true);
 
     await expect(page.locator('#chatInput')).toHaveValue('ayer fui al trabajo');
+    await page.click('#micButton');
     await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
     await page.waitForTimeout(300);
     expect(state.posts).toHaveLength(1);
@@ -140,6 +148,200 @@ test('micButton_finalResult_fillsInputWithoutSending', async ({ page }) => {
     await page.click('#sendButton');
     await expect.poll(() => state.posts.length).toBe(2);
     expect(state.posts[1]).toMatchObject({ message: 'ayer fui al trabajo', conversationId: CONVERSATION_ID });
+});
+
+test('micButton_beforeAudioStart_showsConnectingNotListening', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__holdAudio = true; });
+
+    await page.click('#micButton');
+
+    await expect(page.locator('#micButton')).toHaveClass(/connecting/);
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+});
+
+test('micButton_audioStart_switchesToListening', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__holdAudio = true; });
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'audioStart');
+
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+    await expect(page.locator('#micButton')).not.toHaveClass(/connecting/);
+});
+
+test('micButton_browserRestart_staysListening', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__holdAudio = true; });
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'audioStart');
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+    await lastRecognition(page, 'end');
+
+    await expect.poll(() => page.evaluate(() => window.__rec.length)).toBe(2);
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+    await expect(page.locator('#micButton')).not.toHaveClass(/connecting/);
+});
+
+test('micButton_failBeforeAudioStart_clearsConnecting', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__holdAudio = true; });
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'fail', 'not-allowed');
+
+    await expect(page.locator('#micButton')).not.toHaveClass(/connecting/);
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+});
+
+test('typingWhileListening_stopsMicAndKeepsTranscript', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', false);
+    await page.locator('#chatInput').press('End');
+    await page.keyboard.type(' y');
+
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui y');
+});
+
+test('typingWhileListening_lateResultDoesNotOverwriteTyping', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', false);
+    await page.locator('#chatInput').press('End');
+    await page.keyboard.type(' y');
+    await lastRecognition(page, 'emit', 'ayer fui al trabajo', true);
+
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui y');
+});
+
+test('typingWhileConnecting_stopsMic', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+    await page.evaluate(() => { window.__holdAudio = true; });
+
+    await page.click('#micButton');
+    await page.locator('#chatInput').press('x');
+
+    await expect(page.locator('#micButton')).not.toHaveClass(/connecting/);
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+});
+
+test('arrowKeyWhileListening_keepsListening', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', false);
+    await page.locator('#chatInput').press('ArrowLeft');
+
+    await page.waitForTimeout(300);
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+});
+
+test('backspaceWhileListening_stopsMicAndKeepsEdit', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fuí', true);
+    await page.locator('#chatInput').press('End');
+    await page.keyboard.press('Backspace');
+
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fu');
+    await lastRecognition(page, 'emit', 'ayer fuí al trabajo', true);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fu');
+});
+
+test('micButton_pauseAfterFinalResult_keepsListening', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    // A non-continuous session is what Chrome closes on the first pause.
+    expect(await page.evaluate(() => window.__rec[0].continuous)).toBe(true);
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+
+    await page.waitForTimeout(300);
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+});
+
+test('micButton_browserEndsSessionMidPause_restartsAndKeepsTranscript', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+    await lastRecognition(page, 'end');
+
+    await expect.poll(() => page.evaluate(() => window.__rec.length)).toBe(2);
+    expect(await page.evaluate(() => window.__rec[1].started)).toBe(true);
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+    await lastRecognition(page, 'emit', 'al trabajo', true);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui al trabajo');
+});
+
+test('micButton_silenceLongerThanTimeout_stopsListening', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+    await page.clock.runFor(6100);
+
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui');
+});
+
+test('micButton_silenceShorterThanTimeout_keepsListening', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+    await page.clock.runFor(5000);
+
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+});
+
+test('micButton_clickWhileListening_stopsWithoutRestart', async ({ page }) => {
+    await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui', true);
+    await page.click('#micButton');
+
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.__rec.length)).toBe(1);
+});
+
+test('sendWhileListening_closesMicSoTheSpokenReplyIsNotTranscribed', async ({ page }) => {
+    const state = await setup(page);
+    await startConversation(page);
+
+    await page.click('#micButton');
+    await lastRecognition(page, 'emit', 'ayer fui al trabajo', true);
+    await page.click('#sendButton');
+
+    await expect.poll(() => state.posts.length).toBe(2);
+    await expect(page.locator('#micButton')).not.toHaveClass(/listening/);
+    expect(await page.evaluate(() => window.__rec.length)).toBe(1);
 });
 
 test('micButton_interim_keepsTypedPrefix', async ({ page }) => {

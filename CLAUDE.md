@@ -111,15 +111,20 @@ user presses Send on. Speech → text is `SpeechRecognition`/`webkitSpeechRecogn
 stream the mic audio to Google's speech service, Safari uses Apple's (on-device for some
 languages), and Firefox has none, so the mic button stays hidden. Text → speech is
 `speechSynthesis` with on-device OS voices (`es-ES`). The mic needs a **secure context**
-(HTTPS or `localhost`), so on the LAN `http://anakon.local:9999` it's hidden. Serve
-`https://anakon.local` through Caddy on the server Mac (`anakon.local { tls internal;
-handle_path /noam/* { reverse_proxy localhost:8080 }; reverse_proxy localhost:9999 }`), and trust
-Caddy's root CA once per device (`caddy trust` on the Mac; elsewhere install
-`~/Library/Application Support/Caddy/pki/authorities/local/root.crt`). Proxying noam under the
-same origin avoids mixed content; point the local `coach.noam.base-url` at
-`https://anakon.local/noam/api/v1`. The JVM doesn't trust Caddy's CA, so check that first if
-`NoamGateway` writes fail after the switch. Sign-in is per origin (tokens live in
-`localStorage`). It loads before `script.js`; bump `voice.js?v=N` in both pages on every change.
+(HTTPS or `localhost`), so on the LAN `http://anakon.local:9999` it's hidden. HTTPS is
+`https://anakon.local:9443`, served by Caddy on the server Mac (`brew services start caddy`,
+config `/opt/homebrew/etc/Caddyfile`: `anakon.local:9443 { tls <cert> <key>; handle_path /noam/*
+{ reverse_proxy localhost:8080 }; reverse_proxy localhost:9999 }`). Spring stays plain HTTP on
+9999, so both URLs work side by side — one port can't carry both protocols, hence 9443. The cert
+is minted by **mkcert** (`mkcert -cert-file ~/.caddy-certs/anakon.pem -key-file
+~/.caddy-certs/anakon-key.pem anakon.local localhost 127.0.0.1 ::1`), the same CA `~/agentic/mumu`
+uses, so devices already trusted for mumu need nothing; otherwise install
+`"$(mkcert -CAROOT)/rootCA.pem"` once per device. Proxying noam under the same origin avoids
+mixed content; point the local `coach.noam.base-url` at `https://anakon.local:9443/noam/api/v1`
+(the http page can fetch it too). The JVM doesn't trust the mkcert CA, so if `NoamGateway` writes
+fail with `PKIX path building failed`, import it (`keytool -importcert -cacerts -alias mkcert
+-file "$(mkcert -CAROOT)/rootCA.pem"`). The http and https URLs are different origins: sign-in,
+drafts and the outbox (all `localStorage`) are separate per URL. It loads before `script.js`; bump `voice.js?v=N` in both pages on every change.
 
 - **`model/ModelsConfig`** — source of truth. The ordered `MODELS` list drives both
   the `/api/models` UI payload and per-model request shaping; `supportsEffort` /

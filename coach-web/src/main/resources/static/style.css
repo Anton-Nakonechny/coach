@@ -1195,6 +1195,7 @@ header { display: none; }
 
 .voice-button { flex-shrink: 0; opacity: 0.8; }
 .voice-button:hover { opacity: 1; }
+#micButton.connecting { color: #f59e0b; opacity: 0.6; }
 #micButton.listening { color: #ef4444; opacity: 1; animation: micPulse 1.2s ease-in-out infinite; }
 @keyframes micPulse {
     0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
