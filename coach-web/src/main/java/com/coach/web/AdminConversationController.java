@@ -21,6 +21,7 @@ import com.coach.store.ConversationScope;
 import com.coach.store.ConversationStore;
 import com.coach.web.dto.AdminConversationItem;
 import com.coach.web.dto.AdminUserItem;
+import com.coach.web.dto.ConversationSummary;
 import com.coach.web.dto.MessageItem;
 
 /**
@@ -75,6 +76,14 @@ public class AdminConversationController {
                                           Optional<AuthenticatedUser> user) {
         authorize(user);
         return ConversationHistory.load(folderOf(userId), conversationId);
+    }
+
+    @GetMapping("/users/{userId}/conversations/{conversationId}/summary")
+    public ConversationSummary summary(@PathVariable String userId, @PathVariable String conversationId,
+                                       Optional<AuthenticatedUser> user) {
+        authorize(user);
+        return folderOf(userId).summary(conversationId)
+                .orElseThrow(() -> new ConversationNotFoundException("No summary"));
     }
 
     @DeleteMapping("/users/{userId}/conversations/{conversationId}")

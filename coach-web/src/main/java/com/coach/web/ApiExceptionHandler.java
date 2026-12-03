@@ -28,6 +28,7 @@ import java.util.Map;
  *   <li>admin route refused → 401 (not signed in) / 403 (not an admin)</li>
  *   <li>noam rejected the relayed token → 401, so the client refreshes and retries</li>
  *   <li>conversation not found, or an unmapped route → 404</li>
+ *   <li>a turn sent to a summarized (closed) conversation → 409</li>
  *   <li>any other failure (e.g. upstream Anthropic error) → 500</li>
  * </ul>
  */
@@ -96,6 +97,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ConversationNotFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(ConversationNotFoundException ex) {
         return body(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(ConversationClosedException.class)
+    public ResponseEntity<Map<String, Object>> handleClosed(ConversationClosedException ex) {
+        return body(HttpStatus.CONFLICT, ex.getMessage());
     }
 
     /** An unmapped route (no controller, no static resource) → 404, not the catch-all 500. */

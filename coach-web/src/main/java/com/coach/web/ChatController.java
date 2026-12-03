@@ -167,6 +167,9 @@ public class ChatController {
         if (scope instanceof ConversationScope.User && StringUtils.hasText(request.conversationId())
                 && !folder.exists(request.conversationId()))
             throw new ConversationNotFoundException("Conversation not found");
+        // A summarized 谈 chat is closed: reject before anything is appended.
+        if (StringUtils.hasText(request.conversationId()) && folder.hasSummary(request.conversationId()))
+            throw new ConversationClosedException("Conversation is closed");
 
         ModelKey model = request.model() != null ? request.model() : models.defaultModel();
         String effort = request.effort();
