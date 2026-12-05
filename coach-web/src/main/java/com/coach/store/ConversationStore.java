@@ -243,7 +243,7 @@ public class ConversationStore {
         String ownerEmail = ownerId == null ? null : readUser(ownerId).map(UserSnapshot::email).orElse(null);
         return in(scope).listed().stream()
                 .map(l -> new AdminConversationItem(ownerId, ownerEmail, l.item().conversationId(),
-                        l.item().preview(), l.item().coachType(), l.updatedAt()))
+                        l.item().preview(), l.item().coachType(), l.item().summarized(), l.updatedAt()))
                 .toList();
     }
 }

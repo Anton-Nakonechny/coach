@@ -35,6 +35,7 @@ import com.coach.model.CoachType;
 import com.coach.model.ModelKey;
 import com.coach.web.dto.AttachmentMeta;
 import com.coach.web.dto.ConversationItem;
+import com.coach.web.dto.ConversationSummary;
 import com.coach.web.dto.MessageItem;
 import com.coach.web.dto.Role;
 
@@ -55,6 +56,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  */
 public final class ConversationFolder {
 
+    private static final String SUMMARY_SUFFIX = ".summary.jsonl";
+
     private static final DateTimeFormatter BUNDLE_TS =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss_SSSSSS").withZone(ZoneOffset.UTC);
 
@@ -74,7 +77,41 @@ public final class ConversationFolder {
     private Path path(String conversationId) {
         // Guard against path traversal — ids are server-minted hex, but be safe.
         String safe = Path.of(conversationId).getFileName().toString();
+        // "<id>.summary" would resolve to the summary sidecar: not a conversation id.
+        if (safe.endsWith(".summary")) return convDir.resolve(safe + ".invalid");
         return convDir.resolve(safe + ".jsonl");
+    }
+
+    /** Where a conversation's summary sidecar lives: {@code <id>.summary.jsonl}. */
+    public Path summaryPath(String conversationId) {
+        String safe = Path.of(conversationId).getFileName().toString();
+        return convDir.resolve(safe + SUMMARY_SUFFIX);
+    }
+
+    /** Whether the conversation has been summarized (and so closed). */
+    public boolean hasSummary(String conversationId) {
+        return Files.exists(summaryPath(conversationId));
+    }
+
+    /** Write the conversation's summary as one JSON line, replacing any earlier one. */
+    public void saveSummary(String conversationId, ConversationSummary summary) {
+        try {
+            Files.createDirectories(convDir);
+            Files.writeString(summaryPath(conversationId), mapper.writeValueAsString(summary) + "\n", UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The conversation's summary, or empty when it has none (or the file is unreadable). */
+    public Optional<ConversationSummary> summary(String conversationId) {
+        var file = summaryPath(conversationId);
+        if (Files.notExists(file)) return Optional.empty();
+        try {
+            return Optional.of(mapper.readValue(Files.readString(file, UTF_8), ConversationSummary.class));
+        } catch (IOException e) {
+            return Optional.empty();
+        }
     }
 
     private Path metaPath(String conversationId) {
@@ -302,7 +339,8 @@ public final class ConversationFolder {
                 }
                 entries.add(new Listed(
                         new ConversationItem(id, preview,
-                                meta.map(m -> m.coachType().value()).orElse(null)),
+                                meta.map(m -> m.coachType().value()).orElse(null),
+                                hasSummary(id)),
                         Files.getLastModifiedTime(file).toInstant()));
             }
         } catch (IOException e) {
@@ -315,7 +353,9 @@ public final class ConversationFolder {
     /** The folder's own {@code *.jsonl} files, sorted; subfolders are never descended into. */
     private List<Path> conversationFiles() throws IOException {
         try (Stream<Path> stream = Files.list(convDir)) {
-            return stream.filter(p -> p.toString().endsWith(".jsonl") && Files.isRegularFile(p))
+            return stream.filter(p -> p.toString().endsWith(".jsonl")
+                            && p.toString().endsWith(SUMMARY_SUFFIX) == false
+                            && Files.isRegularFile(p))
                     .sorted()
                     .toList();
         }
@@ -356,10 +396,20 @@ public final class ConversationFolder {
         try {
             Path archive = archiveDir();
             Files.createDirectories(archive);
-            Path dest = archive.resolve(file.getFileName().toString() + ".gz");
-            try (InputStream in = Files.newInputStream(file);
-                 OutputStream gz = new GZIPOutputStream(Files.newOutputStream(dest))) {
-                in.transferTo(gz);
+            Path summary = summaryPath(conversationId);
+            if (Files.exists(summary)) {
+                Path dest = archive.resolve(idOf(file) + ".zip");
+                try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(dest))) {
+                    addEntry(zip, file);
+                    addEntry(zip, summary);
+                }
+                Files.delete(summary);
+            } else {
+                Path dest = archive.resolve(file.getFileName().toString() + ".gz");
+                try (InputStream in = Files.newInputStream(file);
+                     OutputStream gz = new GZIPOutputStream(Files.newOutputStream(dest))) {
+                    in.transferTo(gz);
+                }
             }
             Files.delete(file);
             Files.deleteIfExists(metaPath(conversationId));
@@ -384,20 +434,27 @@ public final class ConversationFolder {
             Path bundle = archive.resolve("all-" + BUNDLE_TS.format(Instant.now()) + ".zip");
             try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(bundle))) {
                 for (Path file : files) {
-                    zip.putNextEntry(new ZipEntry(file.getFileName().toString()));
-                    Files.copy(file, zip);
-                    zip.closeEntry();
+                    addEntry(zip, file);
+                    var summary = summaryPath(idOf(file));
+                    if (Files.exists(summary)) addEntry(zip, summary);
                 }
             }
             for (Path file : files) {
                 String id = idOf(file);
                 deleteUploads(id);
                 Files.delete(file);
+                Files.deleteIfExists(summaryPath(id));
                 Files.deleteIfExists(metaPath(id));
             }
             return files.size();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    private static void addEntry(ZipOutputStream zip, Path file) throws IOException {
+        zip.putNextEntry(new ZipEntry(file.getFileName().toString()));
+        Files.copy(file, zip);
+        zip.closeEntry();
     }
 }

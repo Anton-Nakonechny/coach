@@ -15,6 +15,7 @@ import com.coach.anthropic.SdkAnthropicGateway;
 import com.coach.anthropic.SdkFileUploadGateway;
 import com.coach.anthropic.TextBlock;
 import com.coach.anthropic.UploadedFile;
+import com.coach.coach.CoachService;
 import com.coach.config.AppConfig;
 import com.coach.docs.DocFetchGateway;
 import com.coach.noam.LexemeDraft;
@@ -4578,6 +4579,234 @@ class ChatApiTest {
                 HttpMethod.DELETE, null, String.class);
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    // ── 谈 conversation summary ── //
+
+    private static final String SUMMARY_ANSWER =
+            "yo sabo → yo sé\ntener mono de algo — tener muchísimas ganas de algo";
+
+    /** A 谈 chat with two corrected turns; returns its id. */
+    private String conversationWithCorrections() {
+        var cid = startSpanishConversation();
+        converse(cid, "yo sabo", "Vale.\n===CORRECCIONES===\nyo sabo → yo sé — irregular\n===TEMA===\nVerbos");
+        converse(cid, "tengo mono", "Ya.\n===TEMA===\nVerbos");
+        return cid;
+    }
+
+    private ResponseEntity<String> postSummary(String cid) {
+        return rest.postForEntity(url("/api/conversations/" + cid + "/summary"),
+                Map.of("model", "opus-4-8", "effort", "low"), String.class);
+    }
+
+    @Test
+    void summary_post_createsSummaryFromTranscriptAndKeepsHistoryUnchanged() {
+        var cid = conversationWithCorrections();
+        var before = rest.getForEntity(url("/api/conversations/" + cid), String.class).getBody();
+        queueText(SUMMARY_ANSWER);
+
+        var resp = postSummary(cid);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var body = json(resp);
+        assertThat(body.get("items")).hasSize(2);
+        assertThat(body.get("items").get(0).get("original").asText()).isEqualTo("yo sabo");
+        assertThat(body.get("items").get(0).get("phrase").asText()).isEqualTo("yo sé");
+        assertThat(body.get("items").get(0).has("note")).isFalse();
+        assertThat(body.get("items").get(1).has("original")).isFalse();
+        assertThat(body.get("items").get(1).get("phrase").asText()).isEqualTo("tener mono de algo");
+        assertThat(body.get("items").get(1).get("note").asText()).isEqualTo("tener muchísimas ganas de algo");
+        assertThat(body.get("model").asText()).isEqualTo("opus-4-8");
+        assertThat(body.get("effort").asText()).isEqualTo("low");
+        assertThat(body.get("ts").asText()).isNotBlank();
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(CoachService.SPANISH_CONVERSATION_SUMMARY_SYSTEM);
+        assertThat(call.messages()).hasSize(1);
+        assertThat(roles(call)).containsExactly("user");
+        assertThat(textOf(call.messages().get(0)))
+                .contains("Estudiante: yo sabo").contains("===CORRECCIONES===")
+                .doesNotContain(CoachService.SPANISH_CONVERSATION_OPENING_INSTRUCTION);
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isTrue();
+        assertThat(rest.getForEntity(url("/api/conversations/" + cid), String.class).getBody()).isEqualTo(before);
+    }
+
+    @Test
+    void summary_postTwice_returnsSameSummaryWithoutSecondLlmCall() {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+        var first = postSummary(cid);
+        var calls = gatewayCalls.size();
+
+        var second = postSummary(cid);
+
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(second)).isEqualTo(json(first));
+        assertThat(gatewayCalls).hasSize(calls);
+    }
+
+    @Test
+    void summary_get_returnsSavedSummaryOr404() {
+        var cid = conversationWithCorrections();
+        var missing = rest.getForEntity(url("/api/conversations/" + cid + "/summary"), String.class);
+        queueText(SUMMARY_ANSWER);
+        postSummary(cid);
+
+        var found = rest.getForEntity(url("/api/conversations/" + cid + "/summary"), String.class);
+
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(json(missing).get("message").asText()).isEqualTo("No summary");
+        assertThat(found.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(found).get("items")).hasSize(2);
+    }
+
+    @Test
+    void chat_continuingSummarizedConversation_returns409AndAppendsNothing() {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+        postSummary(cid);
+        var before = rest.getForEntity(url("/api/conversations/" + cid), String.class).getBody();
+        var calls = gatewayCalls.size();
+
+        var resp = postChat(chatBody("una más", "opus-4-8", null, cid));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(json(resp).get("message").asText()).isEqualTo("Conversation is closed");
+        assertThat(gatewayCalls).hasSize(calls);
+        assertThat(rest.getForEntity(url("/api/conversations/" + cid), String.class).getBody()).isEqualTo(before);
+    }
+
+    @Test
+    void summary_postOnNonConversationChat_returns400() {
+        queueText("an answer");
+        var cid = json(postChat(chatBody("hi", "opus-4-8", null, null))).get("conversationId").asText();
+
+        var resp = postSummary(cid);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();
+    }
+
+    @Test
+    void summary_postUnknownId_returns404() {
+        assertThat(postSummary("deadbeefdeadbeefdeadbeefdeadbeef").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void summary_postOtherUsersConversation_returns404() {
+        queueText(CONVERSATION_OPENING);
+        var cid = json(postChatAs(TOKEN_U, coachBody("spanish-conversation"))).get("conversationId").asText();
+
+        var resp = exchangeAs(TOKEN_V, HttpMethod.POST, "/api/conversations/" + cid + "/summary",
+                Map.of("model", "opus-4-8"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void summary_gatewayFails_savesNothingAndChatStaysOpen() {
+        var cid = conversationWithCorrections();
+        doThrow(new RuntimeException("upstream boom")).when(gateway).createMessage(any(), anyInt(), any(), any(), any());
+
+        var resp = postSummary(cid);
+        restoreGatewayAnswer();
+
+        assertThat(resp.getStatusCode().is5xxServerError()).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();
+        queueText("Sigamos.");
+        assertThat(postChat(chatBody("otra", "opus-4-8", null, cid)).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void summary_answerWithNoParsableLines_savesNothingAndChatStaysOpen() {
+        var cid = conversationWithCorrections();
+        queueText("| original | corregido |\n|---|---|");
+
+        var resp = postSummary(cid);
+
+        assertThat(resp.getStatusCode().is5xxServerError()).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();
+        queueText("Sigamos.");
+        assertThat(postChat(chatBody("otra", "opus-4-8", null, cid)).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void conversations_summarizedChatIsFlaggedAndSummaryFileIsNotListed() {
+        var plain = startSpanishConversation();
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+        postSummary(cid);
+
+        var items = byConversationId(json(rest.getForEntity(url("/api/conversations"), String.class)));
+        var admin = byConversationId(adminGet("/api/admin/conversations"));
+
+        assertThat(items).containsOnlyKeys(plain, cid);
+        assertThat(items.get(cid).get("summarized").asBoolean()).isTrue();
+        assertThat(items.get(plain).get("summarized").asBoolean()).isFalse();
+        assertThat(admin).containsOnlyKeys(plain, cid);
+        assertThat(admin.get(cid).get("summarized").asBoolean()).isTrue();
+        assertThat(admin.get(plain).get("summarized").asBoolean()).isFalse();
+    }
+
+    @Test
+    void getConversation_summarySuffixedId_returns404() {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+        postSummary(cid);
+
+        var resp = rest.getForEntity(url("/api/conversations/" + cid + ".summary"), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void deleteConversation_summarized_archivesBothFilesIntoOneZip() throws IOException {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+        postSummary(cid);
+
+        var resp = rest.exchange(url("/api/conversations/" + cid), HttpMethod.DELETE, null, String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".jsonl"))).isFalse();
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();
+        assertThat(Files.exists(CONV_DIR.resolve("archive").resolve(cid + ".jsonl.gz"))).isFalse();
+        try (var zf = new ZipFile(CONV_DIR.resolve("archive").resolve(cid + ".zip").toFile())) {
+            assertThat(zf.stream().map(ZipEntry::getName).toList())
+                    .containsExactlyInAnyOrder(cid + ".jsonl", cid + ".summary.jsonl");
+        }
+    }
+
+    @Test
+    void deleteAllConversations_summarized_bundleContainsSummaryEntry() throws IOException {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+        postSummary(cid);
+
+        var resp = rest.exchange(url("/api/conversations"), HttpMethod.DELETE, null, String.class);
+
+        assertThat(json(resp).get("count").asInt()).isEqualTo(1);
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();
+        List<Path> bundles;
+        try (var paths = Files.list(CONV_DIR.resolve("archive"))) {
+            bundles = paths.filter(p -> p.getFileName().toString().startsWith("all-")).toList();
+        }
+        assertThat(bundles).hasSize(1);
+        try (var zf = new ZipFile(bundles.get(0).toFile())) {
+            assertThat(zf.stream().map(ZipEntry::getName).toList())
+                    .containsExactlyInAnyOrder(cid + ".jsonl", cid + ".summary.jsonl");
+        }
+    }
+
+    @Test
+    void adminSummary_returnsUsersSummary() {
+        queueText(CONVERSATION_OPENING);
+        var cid = json(postChatAs(TOKEN_U, coachBody("spanish-conversation"))).get("conversationId").asText();
+        queueText(SUMMARY_ANSWER);
+        exchangeAs(TOKEN_U, HttpMethod.POST, "/api/conversations/" + cid + "/summary", Map.of("model", "opus-4-8"));
+
+        var found = adminGet("/api/admin/users/" + USER_U + "/conversations/" + cid + "/summary");
+
+        assertThat(found.get("items")).hasSize(2);
     }
 
     private void restoreGatewayAnswer() {

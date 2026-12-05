@@ -36,10 +36,10 @@ public final class ConversationReplyParser {
     // every variant is rewritten to the canonical marker on a line of its own before splitting.
     private static final Pattern LOOSE_MARKER =
             Pattern.compile("(?iu)[*_]*\\s*={2,}\\s*(CORRECCIONES|TEMA)\\s*={2,}\\s*[*_]*");
-    private static final Pattern MORE_NATURAL_LABEL = Pattern.compile("(?iu)^m[aá]s natural\\s*:\\s*");
-    private static final Pattern ARROW = Pattern.compile("\\s*(?:→|->)\\s*");
-    private static final Pattern EXPLANATION_SEPARATOR = Pattern.compile("(?:^|\\s+)[-–—]\\s+");
-    private static final Pattern LIST_MARKER = Pattern.compile("^[-*•]\\s+");
+    static final Pattern MORE_NATURAL_LABEL = Pattern.compile("(?iu)^m[aá]s natural\\s*:\\s*");
+    static final Pattern ARROW = Pattern.compile("\\s*(?:→|->)\\s*");
+    static final Pattern EXPLANATION_SEPARATOR = Pattern.compile("(?:^|\\s+)[-–—]\\s+");
+    static final Pattern LIST_MARKER = Pattern.compile("^[-*•]\\s+");
     private static final Pattern TOPIC_PREFIX = Pattern.compile("(?iu)^tema\\s*:\\s*");
     private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}\\s]+");
     private static final Pattern LEADING_NON_LETTER = Pattern.compile("^[^\\p{L}\\p{N}]+");

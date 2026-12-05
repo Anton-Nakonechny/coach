@@ -1228,6 +1228,19 @@ header { display: none; }
     gap: 0.3rem;
 }
 .corrections-title { font-weight: 600; color: var(--coach-accent); font-size: 0.8rem; }
+.summary-card {
+    margin-top: 0.2rem;
+    padding: 0.5rem 0.75rem;
+    border-left: 3px solid var(--coach-accent);
+    border-radius: 6px;
+    background: rgba(255, 140, 0, 0.08);
+    font-size: 0.9rem;
+}
+.summary-card .corrections-title { font-weight: 600; margin-bottom: 0.3rem; }
+.summary-practice { margin-top: 0.6rem; }
+.voice-button svg { width: 20px; height: 20px; }
+.summary-badge { display: inline-flex; vertical-align: middle; margin-left: 0.35em; opacity: 0.75; }
+.summary-badge svg { width: 1em; height: 1em; }
 .correction-row del { color: var(--text-secondary); }
 .correction-row strong { color: var(--text-primary); }
 .correction-explanation { display: block; color: var(--text-secondary); font-size: 0.8rem; }

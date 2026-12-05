@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static java.lang.String.format;
@@ -371,6 +372,35 @@ public class CoachService {
             ===TEMA===
             - y después una sola línea con el tema actual de la conversación en 1 o 2 palabras (por ejemplo:
               Trabajo remoto). No escribas nada después.""";
+
+    /**
+     * System prompt of the single-turn summary call for a 谈 chat; its output is parsed by
+     * {@link ConversationSummaryParser}. The user message is {@link #conversationTranscript}.
+     */
+    public static final String SPANISH_CONVERSATION_SUMMARY_SYSTEM = """
+            Recibes la transcripción de una conversación hablada entre un estudiante de español (nivel B1–B2)
+            y un tutor. Los turnos del tutor pueden incluir bloques ===CORRECCIONES===.
+
+            Responde SOLO con líneas, sin título, sin Markdown, sin numeración ni viñetas:
+            - Cada corrección de los bloques ===CORRECCIONES===, sin repetidas y en el orden de la conversación,
+              con el formato: original → corregido
+              (sin explicación y sin la etiqueta "más natural:").
+            - Cada expresión o modismo que el tutor explicó o por el que el estudiante preguntó, con el formato:
+              expresión — significado breve
+            - Usa → solo en las correcciones; nunca dentro del significado de una expresión.
+            - Si no hay ni correcciones ni expresiones, escribe 2 o 3 frases naturales y útiles relacionadas con
+              los temas de la conversación, con el formato: expresión — significado breve""";
+
+    /**
+     * Renders stored messages as {@code Estudiante: …} / {@code Tutor: …} lines (raw assistant content,
+     * blocks included), skipping the synthetic opening instruction.
+     */
+    public String conversationTranscript(List<TranscriptMessage> messages) {
+        return messages.stream()
+                .filter(m -> m.content().equals(SPANISH_CONVERSATION_OPENING_INSTRUCTION) == false)
+                .map(m -> (m.role().equals("assistant") ? "Tutor: " : "Estudiante: ") + m.content())
+                .collect(Collectors.joining("\n"));
+    }
 
     /** The meta for a new 谈 spoken Spanish conversation: no file, no topic until it is captured. */
     public CoachMeta startSpanishConversation() {

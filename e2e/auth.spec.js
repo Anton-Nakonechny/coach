@@ -501,6 +501,25 @@ test('the admin filter lists a user\'s chats and opens one read-only', async ({ 
     await expect(page.locator('#chatInput')).toBeVisible();
 });
 
+test('an admin opening a user\'s summarized 谈 chat sees its summary from the admin route', async ({ page }) => {
+    const state = await stubAdmin(page);
+    const talk = { ...ANA_CHAT, coachType: 'spanish-conversation', summarized: true };
+    await page.route('**/api/admin/conversations**', route => json(route, [talk]));
+    await page.route(`**/api/admin/users/${USER.id}/conversations/c-ana/summary`, route => {
+        state.calls.push({ path: new URL(route.request().url()).pathname });
+        return json(route, { items: [{ original: 'yo sabo', phrase: 'yo sé' }], model: 'sonnet-5-5', ts: '2026-12-03T10:00:00Z' });
+    });
+    await page.goto('/');
+    await page.waitForLoadState('networkidle');
+
+    await page.selectOption('#ownerFilter', USER.id);
+    await page.click('.conversation-item[data-id="c-ana"]');
+
+    await expect(page.locator('.summary-card')).toContainText('yo sé');
+    expect(state.calls.map(c => c.path)).not.toContain('/api/conversations/c-ana/summary');
+    await expect(page.locator('#readOnlyBanner')).toHaveText(`Read-only: ${USER.email}`);
+});
+
 test('the All filter shows every owner\'s email', async ({ page }) => {
     await stubAdmin(page);
     await page.goto('/');

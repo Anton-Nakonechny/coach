@@ -186,6 +186,9 @@ drafts and the outbox (all `localStorage`) are separate per URL. It loads before
   conversation also has a `<id>.meta.json` sidecar (coachType + promptFile),
   removed on archive/delete; the sidebar listing derives coach conversations'
   `preview` ("COO · kpi okr") and `coachType` from it instead of the first message.
+  A summarized 谈 chat also has a `<id>.summary.jsonl` sidecar (never part of the history
+  resent to the tutor); archiving such a chat writes one `archive/<id>.zip` holding both files
+  instead of a `.jsonl.gz`.
 - **`coach/CoachService`** — coach personas. A new chat with `coachType` picks a
   random scenario `.md` under `<coaches-dir>/<coach folder>` (READMEs/dotfiles
   excluded), persists the pick via the sidecar, and every turn resends
