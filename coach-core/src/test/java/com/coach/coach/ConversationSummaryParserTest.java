@@ -3,10 +3,14 @@ package com.coach.coach;
 import org.junit.jupiter.api.Test;
 
 import com.coach.dto.SummaryItem;
+import com.coach.language.LanguageProfile;
+import com.coach.language.Markers;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ConversationSummaryParserTest {
+
+    private static final Markers ES = LanguageProfile.SPANISH.markers();
 
     @Test
     void parse_usersExample_eightItemsWithPracticePhrases() {
@@ -21,7 +25,7 @@ class ConversationSummaryParserTest {
                 tener una conversación con inteligencia artificial → mantener una conversación con una inteligencia artificial
                 """;
 
-        var items = ConversationSummaryParser.parse(answer);
+        var items = ConversationSummaryParser.parse(answer, ES);
 
         assertThat(items).extracting(SummaryItem::phrase).containsExactly(
                 "la cantidad de calorías",
@@ -45,7 +49,7 @@ class ConversationSummaryParserTest {
                 • la problema → el problema
                 """;
 
-        var items = ConversationSummaryParser.parse(answer);
+        var items = ConversationSummaryParser.parse(answer, ES);
 
         assertThat(items).containsExactly(
                 new SummaryItem("yo he ido", "fui", null),
@@ -56,7 +60,7 @@ class ConversationSummaryParserTest {
     void parse_numberedLinesAndHyphenSeparators_expressions() {
         var answer = "1. echar de menos - to miss\n2) estar en las nubes – estar distraído";
 
-        var items = ConversationSummaryParser.parse(answer);
+        var items = ConversationSummaryParser.parse(answer, ES);
 
         assertThat(items).containsExactly(
                 new SummaryItem(null, "echar de menos", "to miss"),
@@ -65,7 +69,7 @@ class ConversationSummaryParserTest {
 
     @Test
     void parse_correctionWithTrailingExplanation_explanationDropped() {
-        var items = ConversationSummaryParser.parse("la problema → el problema — es masculino");
+        var items = ConversationSummaryParser.parse("la problema → el problema — es masculino", ES);
 
         assertThat(items).containsExactly(new SummaryItem("la problema", "el problema", null));
     }
@@ -74,20 +78,27 @@ class ConversationSummaryParserTest {
     void parse_duplicatesIgnoringCaseAndAccents_keepsFirst() {
         var answer = "a → Está bien\nb → esta bien\nestá bien — it is fine";
 
-        var items = ConversationSummaryParser.parse(answer);
+        var items = ConversationSummaryParser.parse(answer, ES);
 
         assertThat(items).containsExactly(new SummaryItem("a", "Está bien", null));
     }
 
     @Test
     void parse_blankLinesAndGarbage_empty() {
-        assertThat(ConversationSummaryParser.parse("\n   \nsolo texto sin separador\n→\n -> x")).isEmpty();
-        assertThat(ConversationSummaryParser.parse("")).isEmpty();
-        assertThat(ConversationSummaryParser.parse(null)).isEmpty();
+        assertThat(ConversationSummaryParser.parse("\n   \nsolo texto sin separador\n→\n -> x", ES)).isEmpty();
+        assertThat(ConversationSummaryParser.parse("", ES)).isEmpty();
+        assertThat(ConversationSummaryParser.parse(null, ES)).isEmpty();
     }
 
     @Test
     void parse_hyphenInsideWord_notASeparator() {
-        assertThat(ConversationSummaryParser.parse("anti-estrés")).isEmpty();
+        assertThat(ConversationSummaryParser.parse("anti-estrés", ES)).isEmpty();
+    }
+
+    @Test
+    void parse_explicitMarkers_stripsThatLanguagesMoreNaturalLabel() {
+        var items = ConversationSummaryParser.parse("I am agree → more natural: I agree", ConversationReplyParserTest.OTHER);
+
+        assertThat(items).containsExactly(new SummaryItem("I am agree", "I agree", null));
     }
 }

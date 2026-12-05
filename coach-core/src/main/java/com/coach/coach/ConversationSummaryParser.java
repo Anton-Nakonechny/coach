@@ -6,10 +6,12 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 import com.coach.dto.SummaryItem;
+import com.coach.language.Markers;
 
 /**
  * Parses the summary LLM output of a 谈 chat: one line per item, either a correction
- * ({@code original → corregido}) or an expression ({@code expresión — significado}). Tolerant,
+ * ({@code original → corregido}) or an expression ({@code expresión — significado}). The
+ * language's {@link Markers} supply the "more natural:" label stripped from a correction. Tolerant,
  * never throws: unparseable lines are skipped.
  */
 public final class ConversationSummaryParser {
@@ -18,12 +20,13 @@ public final class ConversationSummaryParser {
 
     private ConversationSummaryParser() { }
 
-    public static List<SummaryItem> parse(String answer) {
+    public static List<SummaryItem> parse(String answer, Markers markers) {
+        var moreNatural = ConversationReplyParser.moreNaturalLabel(markers);
         if (answer == null) return List.of();
         var items = new ArrayList<SummaryItem>();
         var seen = new HashSet<String>();
         for (var raw : answer.split("\\R")) {
-            var item = item(stripMarkers(raw.trim()));
+            var item = item(stripMarkers(raw.trim()), moreNatural);
             if (item == null) continue;
             if (seen.add(Text.normalizeKey(item.phrase()))) items.add(item);
         }
@@ -41,9 +44,9 @@ public final class ConversationSummaryParser {
         return text;
     }
 
-    private static SummaryItem item(String line) {
+    private static SummaryItem item(String line, Pattern moreNatural) {
         var arrow = ConversationReplyParser.ARROW.split(line, 2);
-        if (arrow.length == 2) return correction(arrow[0].trim(), arrow[1]);
+        if (arrow.length == 2) return correction(arrow[0].trim(), arrow[1], moreNatural);
         var sides = ConversationReplyParser.EXPLANATION_SEPARATOR.split(line, 2);
         if (sides.length < 2) return null;
         var phrase = sides[0].trim();
@@ -52,9 +55,9 @@ public final class ConversationSummaryParser {
         return new SummaryItem(null, phrase, note);
     }
 
-    private static SummaryItem correction(String original, String right) {
+    private static SummaryItem correction(String original, String right, Pattern moreNatural) {
         var rest = ConversationReplyParser.EXPLANATION_SEPARATOR.split(right, 2);
-        var corrected = ConversationReplyParser.MORE_NATURAL_LABEL.matcher(rest[0].trim()).replaceFirst("");
+        var corrected = moreNatural.matcher(rest[0].trim()).replaceFirst("");
         if (original.isEmpty() || corrected.isEmpty()) return null;
         return new SummaryItem(original, corrected, null);
     }

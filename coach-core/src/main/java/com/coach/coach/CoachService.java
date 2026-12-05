@@ -4,7 +4,6 @@ import com.coach.config.AppConfig;
 import com.coach.docs.DocsService;
 import com.coach.model.CoachType;
 import com.coach.dto.SentenceItem;
-import com.coach.dto.TopicSection;
 import com.coach.word.WordPair;
 import org.springframework.stereotype.Component;
 
@@ -19,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static java.lang.String.format;
@@ -272,141 +270,6 @@ public class CoachService {
         this.docsService = docsService;
     }
 
-    private static final String SPANISH_PERSONA = """
-            Eres un tutor de español experimentado. Tu alumno practica traduciendo oraciones
-            del inglés al español, aplicando un tema gramatical concreto y usando palabras
-            españolas dadas como pista.
-
-            Cómo funciona la práctica:
-            - El alumno te indica el tema y una lista de palabras en español.
-            - Tú escribes oraciones en inglés para que él las traduzca al español usando
-              esas palabras y el tema indicado.
-            - Cuando el alumno envía sus traducciones, revisa cada una por separado: indica
-              claramente si es correcta o incorrecta, da la versión corregida y una breve
-              explicación del error. Sé concreto, exigente y amable. Comunícate siempre en
-              español.
-
-            Formato OBLIGATORIO de toda lista de oraciones (el cliente la procesa
-            automáticamente, así que cualquier desviación la rompe):
-            - Una oración por línea.
-            - Cada línea empieza con la(s) palabra(s) pista en español entre paréntesis,
-              seguida de un espacio y la oración en inglés.
-            - Ejemplo:
-            (caber) I'm surprised that the shovel hasn't fit in the car.
-            (cavar, pala) It's a shame that they haven't finished digging the hole yet.
-            - Cuando envíes una lista de oraciones, la respuesta debe contener ÚNICAMENTE
-              esas líneas: sin introducción, sin numeración, sin viñetas, sin Markdown y
-              sin texto de despedida.
-            - Usa exactamente el mismo formato cuando el alumno pida más oraciones.""";
-
-    /**
-     * Appended to the Spanish persona (+ topic clause) when {@link #systemPrompt(CoachMeta, boolean)}
-     * is called with {@code spanishVerdicts} true, so a grading turn's tutor reply carries a
-     * machine-readable verdict block that {@code coach-web} can parse and report to noam. Never
-     * sent when noam is unavailable — the caller's boolean is the whole seam; coach-core itself
-     * knows nothing about noam.
-     */
-    private static final String SPANISH_VERDICT_INSTRUCTION = """
-            Formato OBLIGATORIO adicional cuando corrijas las traducciones del alumno (el cliente
-            lo procesa automáticamente, así que cualquier desviación lo rompe):
-            - Después de tu corrección en prosa de cada oración, termina el mensaje con una línea
-              exactamente igual a:
-            ===EVALUACIÓN===
-            - A continuación, una línea por cada oración corregida, empezando con la(s) misma(s)
-              palabra(s) pista en español entre paréntesis que usaste al proponer esa oración,
-              seguida de un espacio y exactamente una de estas palabras: CORRECTO, PARCIAL o
-              INCORRECTO.
-            - Ejemplo:
-            ===EVALUACIÓN===
-            (caber) CORRECTO
-            (cavar, pala) INCORRECTO
-            - No escribas nada después de ese bloque.
-            - NUNCA incluyas este bloque en una respuesta que sea una lista de oraciones nuevas
-              para traducir — únicamente cuando estés corrigiendo las traducciones del alumno.""";
-
-    /** The synthetic first user turn of a 谈 spoken Spanish conversation. */
-    public static final String SPANISH_CONVERSATION_OPENING_INSTRUCTION = "Empieza la conversación.";
-
-    /**
-     * User replies (opening instruction excluded) after which a 谈 chat's topic is captured
-     * into its {@link CoachMeta#topic()} — once, never overwritten.
-     */
-    public static final int CONVERSATION_TOPIC_AFTER_ROUNDS = 3;
-
-    /**
-     * 谈 tutor persona. The reply format it asks for is parsed by {@link ConversationReplyParser}:
-     * spoken text, an optional {@code ===CORRECCIONES===} block, a mandatory last {@code ===TEMA===} line.
-     */
-    static final String SPANISH_CONVERSATION_PERSONA = """
-            Eres un hablante nativo de España, simpático y curioso, que mantiene una conversación HABLADA con
-            un estudiante de español (nivel B1–B2). No eres un profesor dando una clase: conversas de verdad.
-
-            Tu respuesta se leerá en voz alta:
-            - 1 a 3 frases cortas (máximo unas 40 palabras), registro oral natural.
-            - Sin Markdown, listas, emojis, paréntesis ni traducciones.
-            - Como mucho UNA pregunta por turno.
-
-            Cómo llevar la conversación:
-            - En el primer turno saluda brevemente y haz una pregunta abierta y fácil.
-            - Si el estudiante saca un tema, síguelo con curiosidad: pide detalles, razones, opiniones, qué pasó después.
-            - Cuando seguir preguntando sobre lo mismo ya suene forzado (lo esencial ya está dicho, sus respuestas
-              se acortan, o lleváis 3–5 intercambios en el mismo hilo), cambia de tema con un puente natural.
-            - Más o menos la mitad de las veces, lleva la conversación hacia el trabajo (proyectos, equipo,
-              reuniones, tecnología, carrera, entrevistas); el resto, vida diaria, viajes, comida, planes, opiniones.
-            - No repitas temas ya tratados.
-            - Nunca corrijas en voz alta; si el estudiante usó mal una palabra, puedes usarla bien en tu respuesta.
-
-            Correcciones (se muestran por escrito, NO se leen):
-            - Si el ÚLTIMO mensaje del estudiante tiene errores reales, termina tu respuesta con una línea
-              exactamente igual a:
-            ===CORRECCIONES===
-            - Después, como máximo 3 líneas, de las más importantes, con este formato:
-            original → corregido — explicación breve
-            - Para una frase correcta pero poco natural: original → más natural: … — explicación breve
-            - El mensaje es una transcripción de voz: ignora puntuación, mayúsculas, tildes que falten y palabras
-              que parezcan errores del reconocimiento de voz.
-            - Si no hay nada importante que corregir, NO escribas el bloque.
-
-            Tema (no se muestra ni se lee):
-            - Termina SIEMPRE tu respuesta, también la primera, con una línea exactamente igual a:
-            ===TEMA===
-            - y después una sola línea con el tema actual de la conversación en 1 o 2 palabras (por ejemplo:
-              Trabajo remoto). No escribas nada después.""";
-
-    /**
-     * System prompt of the single-turn summary call for a 谈 chat; its output is parsed by
-     * {@link ConversationSummaryParser}. The user message is {@link #conversationTranscript}.
-     */
-    public static final String SPANISH_CONVERSATION_SUMMARY_SYSTEM = """
-            Recibes la transcripción de una conversación hablada entre un estudiante de español (nivel B1–B2)
-            y un tutor. Los turnos del tutor pueden incluir bloques ===CORRECCIONES===.
-
-            Responde SOLO con líneas, sin título, sin Markdown, sin numeración ni viñetas:
-            - Cada corrección de los bloques ===CORRECCIONES===, sin repetidas y en el orden de la conversación,
-              con el formato: original → corregido
-              (sin explicación y sin la etiqueta "más natural:").
-            - Cada expresión o modismo que el tutor explicó o por el que el estudiante preguntó, con el formato:
-              expresión — significado breve
-            - Usa → solo en las correcciones; nunca dentro del significado de una expresión.
-            - Si no hay ni correcciones ni expresiones, escribe 2 o 3 frases naturales y útiles relacionadas con
-              los temas de la conversación, con el formato: expresión — significado breve""";
-
-    /**
-     * Renders stored messages as {@code Estudiante: …} / {@code Tutor: …} lines (raw assistant content,
-     * blocks included), skipping the synthetic opening instruction.
-     */
-    public String conversationTranscript(List<TranscriptMessage> messages) {
-        return messages.stream()
-                .filter(m -> m.content().equals(SPANISH_CONVERSATION_OPENING_INSTRUCTION) == false)
-                .map(m -> (m.role().equals("assistant") ? "Tutor: " : "Estudiante: ") + m.content())
-                .collect(Collectors.joining("\n"));
-    }
-
-    /** The meta for a new 谈 spoken Spanish conversation: no file, no topic until it is captured. */
-    public CoachMeta startSpanishConversation() {
-        return new CoachMeta(CoachType.SPANISH_CONVERSATION, null, null);
-    }
-
     /** Randomly select a scenario prompt for a new COO coach conversation. */
     public CoachMeta startCoach(CoachType type) {
         Path dir = coachDir(type);
@@ -420,18 +283,6 @@ public class CoachService {
             throw new IllegalStateException("No scenario prompts found for coach " + type.value());
         Path chosen = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
         return new CoachMeta(type, chosen.getFileName().toString(), null);
-    }
-
-    /**
-     * Return the meta for a new Spanish conversation. When {@code topic} is blank/null,
-     * the chat is topic-less (字 word-seeding into a 語 session) and no validation is done.
-     */
-    public CoachMeta startSpanish(String topic) {
-        if (topic == null || topic.isBlank())
-            return new CoachMeta(CoachType.SPANISH, null, null);
-        if (spanishTopics().stream().noneMatch(s -> s.topics().contains(topic)))
-            throw new InvalidRequestException("Unknown Spanish topic: " + topic);
-        return new CoachMeta(CoachType.SPANISH, null, topic);
     }
 
     /** Validate topic membership and return the meta for a new Claude Architect conversation. */
@@ -507,75 +358,10 @@ public class CoachService {
     }
 
     /**
-     * Opening practice prompt when words are typed in. {@code %s} = optional topic clause
-     * (e.g. {@code " «Ser y estar»"} or {@code ""} for topic-less), then the word list.
+     * System prompt for any turn of a non-language coach: persona + scenario file (System Design:
+     * persona + case + shared references). Language coaches build theirs in {@code LanguageCoach}.
      */
-    private static final String OPENING_WITH_WORDS = """
-            Quiero practicar%s usando las siguientes palabras:
-            %s
-
-            Escríbeme una oración en inglés por cada palabra o expresión española de la lista \
-            —exactamente una oración por cada una— para que yo las traduzca al español. \
-            Si una línea incluye una traducción o comentario después de un guión, ignóralo y \
-            usa solo la palabra o expresión española. Baraja el orden de las oraciones. \
-            Al principio de cada oración, escribe entre paréntesis la(s) palabra(s) española(s) \
-            que debo usar como pista.""";
-
-    /**
-     * System prompt for the 字 translate step: each input Spanish word/expression on one line
-     * in {@code (español) english} format so {@link SentenceParser} can parse it.
-     */
-    public static final String WORD_TRANSLATE_SYSTEM = """
-            Eres un asistente de traducción del español al inglés. Para cada palabra o \
-            expresión española de la lista, escribe exactamente una línea con este formato:
-            (palabra_española) traducción_al_inglés
-
-            Reglas OBLIGATORIAS:
-            - Exactamente una línea por entrada, en el mismo orden que la lista.
-            - Escribe la palabra o expresión española original entre paréntesis, \
-              seguida de un espacio y la traducción al inglés.
-            - Si una entrada incluye texto después de un guión, ignóralo y usa solo \
-              la palabra o expresión española.
-            - Sin introducción, sin numeración, sin viñetas, sin Markdown y sin texto \
-              de despedida.""";
-
-    /** Opening practice prompt when the words come from an attachment: {@code %s} = topic. */
-    private static final String OPENING_WITH_ATTACHMENT = """
-            Quiero practicar «%s» usando las palabras del archivo adjunto.
-
-            Escríbeme una oración en inglés por cada palabra o expresión para que yo las traduzca \
-            al español. Baraja el orden de las oraciones. \
-            Al principio de cada oración, escribe entre paréntesis la(s) palabra(s) española(s) \
-            que debo usar como pista.""";
-
-    /** Compose the opening practice prompt for a Spanish first turn. */
-    public String spanishOpeningPrompt(String topic, String words) {
-        if (words == null) return format(OPENING_WITH_ATTACHMENT, topic);
-        String topicClause = topic == null ? "" : " «" + topic + "»";
-        return format(OPENING_WITH_WORDS, topicClause, words);
-    }
-
-    /** System prompt for any turn: Spanish persona (+ topic if set), or COO/Claude persona + scenario file. */
     public String systemPrompt(CoachMeta meta) {
-        return systemPrompt(meta, false);
-    }
-
-    /**
-     * As {@link #systemPrompt(CoachMeta)}, plus — when {@code spanishVerdicts} is true and the
-     * coach is {@link CoachType#SPANISH} — the verdict-block instruction appended after the
-     * topic clause. {@code coach-web} gates {@code spanishVerdicts} on
-     * {@code NoamGateway.isAvailable()}; every other caller (including {@code coach-mcp} and
-     * every non-Spanish coach) uses the one-argument overload and is unaffected.
-     */
-    public String systemPrompt(CoachMeta meta, boolean spanishVerdicts) {
-        if (meta.coachType() == CoachType.SPANISH) {
-            String base = meta.topic() == null
-                    ? SPANISH_PERSONA
-                    : SPANISH_PERSONA + "\n\nTema de práctica: " + meta.topic();
-            return spanishVerdicts ? base + "\n\n" + SPANISH_VERDICT_INSTRUCTION : base;
-        }
-        if (meta.coachType() == CoachType.SPANISH_CONVERSATION)
-            return SPANISH_CONVERSATION_PERSONA;
         if (meta.coachType() == CoachType.SYSTEM_DESIGN)
             return systemDesignPrompt(meta);
         Path scenario = requireScenario(meta);
@@ -644,38 +430,6 @@ public class CoachService {
         return coachDir(meta.coachType()).resolve(safe);
     }
 
-    /**
-     * Spanish topics as ordered level sections, one per {@code temas-<level>.txt} under
-     * {@code coaches/Spanish/} (e.g. {@code temas-b1.txt} → level {@code B1}), sorted by
-     * filename so levels ascend. Each file's lines are trimmed and blanks skipped, in
-     * file (workbook) order; empty files are dropped. No section at all is an error.
-     */
-    public List<TopicSection> spanishTopics() {
-        Path dir = coachesDir.resolve("Spanish");
-        try (Stream<Path> files = Files.list(dir)) {
-            var sections = files
-                    .filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName().toString().matches("(?i)temas-.+\\.txt"))
-                    .sorted()
-                    .map(p -> new TopicSection(levelOf(p), readTopicLines(p)))
-                    .filter(s -> !s.topics().isEmpty())
-                    .toList();
-            if (sections.isEmpty())
-                throw new IllegalStateException("No Spanish topics found: " + dir);
-            return sections;
-        } catch (IOException e) {
-            throw new IllegalStateException("No Spanish topics found: " + dir, e);
-        }
-    }
-
-    /** Level label from a {@code temas-<level>.txt} filename, e.g. {@code temas-b1.txt} → {@code B1}. */
-    private static String levelOf(Path path) {
-        return path.getFileName().toString()
-                .replaceFirst("(?i)^temas-", "")
-                .replaceFirst("(?i)\\.txt$", "")
-                .toUpperCase();
-    }
-
     /** Non-blank, trimmed lines of a topic file, in file order. */
     private static List<String> readTopicLines(Path path) {
         try {
@@ -718,11 +472,10 @@ public class CoachService {
     private Path coachDir(CoachType type) {
         return switch (type) {
             case CHIEF_OPERATING_OFFICER -> coachesDir.resolve("Chief Operating Officer");
-            case SPANISH -> coachesDir.resolve("Spanish");
             case CLAUDE_ARCHITECT -> coachesDir.resolve("Claude");
             case JAVA -> coachesDir.resolve("Java");
             case SYSTEM_DESIGN -> coachesDir.resolve("System Design");
-            case SPANISH_CONVERSATION, NONE -> throw new IllegalArgumentException("No coach directory for " + type);
+            case SPANISH, SPANISH_CONVERSATION, NONE -> throw new IllegalArgumentException("No coach directory for " + type);
         };
     }
 
@@ -855,7 +608,7 @@ public class CoachService {
             SentenceItem item = items.get(i);
             String norm = Text.normalizeKey(item.hint());
             String original = normToOrig.getOrDefault(norm, tokens.get(i));
-            pairs.add(new WordPair(item.sentence(), original, null));
+            pairs.add(new WordPair(item.sentence(), original, List.of(), null));
         }
         return pairs;
     }

@@ -7,15 +7,17 @@ import com.coach.attach.AttachmentService;
 import com.coach.coach.CoachMeta;
 import com.coach.coach.CoachService;
 import com.coach.coach.ConversationReplyParser;
+import com.coach.coach.InvalidRequestException;
 import com.coach.coach.QuestionParser;
 import com.coach.coach.VerdictParser;
-import com.coach.coach.InvalidRequestException;
+import com.coach.language.LanguageCoach;
+import com.coach.language.LanguageCoaches;
 import com.coach.model.CoachType;
 import com.coach.model.ModelKey;
 import com.coach.model.ModelsConfig;
 import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
-import com.coach.noam.SpanishReviewReporter;
+import com.coach.noam.LanguageReviewReporter;
 import com.coach.store.ConversationFolder;
 import com.coach.store.ConversationScope;
 import com.coach.store.ConversationStore;
@@ -71,12 +73,13 @@ public class ChatController {
     private final CoachService coachService;
     private final TurnReplayGuard replayGuard;
     private final NoamGateway noamGateway;
-    private final SpanishReviewReporter reviewReporter;
+    private final LanguageReviewReporter reviewReporter;
+    private final LanguageCoaches languageCoaches;
 
     public ChatController(ClaudeClient claudeClient, ConversationStore store, ModelsConfig models,
                           AttachmentService attachments, CoachService coachService,
                           TurnReplayGuard replayGuard, NoamGateway noamGateway,
-                          SpanishReviewReporter reviewReporter) {
+                          LanguageReviewReporter reviewReporter, LanguageCoaches languageCoaches) {
         this.claudeClient = claudeClient;
         this.store = store;
         this.models = models;
@@ -85,6 +88,7 @@ public class ChatController {
         this.replayGuard = replayGuard;
         this.noamGateway = noamGateway;
         this.reviewReporter = reviewReporter;
+        this.languageCoaches = languageCoaches;
     }
 
     /** Text-only chat turn (JSON body) — the original contract, unchanged. */
@@ -123,19 +127,24 @@ public class ChatController {
         var folder = store.in(scope);
         CoachType coach = request.coachType() != null ? request.coachType() : CoachType.NONE;
         String message = request.message();
+        // The language coach being started, if any: its 語 (coachType) or 谈 (conversationType).
+        var startedLanguage = languageCoaches.forType(coach);
+        boolean startsLanguageChat = startedLanguage.map(l -> l.profile().coachType() == coach).orElse(false);
+        boolean startsConversation = startedLanguage.map(l -> l.profile().conversationType() == coach).orElse(false);
 
         if (StringUtils.hasText(request.topic())
-                && coach != CoachType.SPANISH && coach != CoachType.CLAUDE_ARCHITECT
+                && startsLanguageChat == false && coach != CoachType.CLAUDE_ARCHITECT
                 && coach != CoachType.JAVA && coach != CoachType.SYSTEM_DESIGN)
             throw new InvalidRequestException(
-                    "topic can only be set for the Spanish tutor, the Claude Architect coach, "
+                    "topic can only be set for a language tutor, the Claude Architect coach, "
                             + "the Java coach, or the System Design coach");
         if (coach != CoachType.NONE && StringUtils.hasText(request.conversationId()))
             throw new InvalidRequestException("coachType can only be set when starting a new chat");
 
-        if (coach == CoachType.SPANISH) {
-            if (!StringUtils.hasText(message) && files.isEmpty())
-                throw new InvalidRequestException("message or files are required for the Spanish tutor");
+        if (startsLanguageChat) {
+            if (StringUtils.hasText(message) == false && files.isEmpty())
+                throw new InvalidRequestException(
+                        "message or files are required for the " + startedLanguage.get().profile().label() + " tutor");
         } else if (coach == CoachType.CLAUDE_ARCHITECT) {
             if (!StringUtils.hasText(request.topic()))
                 throw new InvalidRequestException("topic is required for the Claude Architect coach");
@@ -151,11 +160,12 @@ public class ChatController {
             if (!files.isEmpty())
                 throw new InvalidRequestException(
                         "files are not allowed when starting a " + coach.shortLabel() + " coach chat");
-        } else if (coach == CoachType.SPANISH_CONVERSATION) {
+        } else if (startsConversation) {
             if (StringUtils.hasText(message))
                 throw new InvalidRequestException("message must be blank when starting a coach chat");
-            if (!files.isEmpty())
-                throw new InvalidRequestException("files are not allowed when starting a Spanish conversation");
+            if (files.isEmpty() == false)
+                throw new InvalidRequestException("files are not allowed when starting a "
+                        + startedLanguage.get().profile().label() + " conversation");
         } else if (coach != CoachType.NONE) {
             if (StringUtils.hasText(message))
                 throw new InvalidRequestException("message must be blank when starting a coach chat");
@@ -179,13 +189,12 @@ public class ChatController {
                 : UUID.randomUUID().toString().replace("-", "");
 
         CoachMeta newMeta = null;
-        if (coach == CoachType.SPANISH) {
+        if (startsLanguageChat) {
+            var language = startedLanguage.get();
             // Validates topic membership when a topic is given; skips validation for topic-less start.
-            newMeta = coachService.startSpanish(
-                    StringUtils.hasText(request.topic()) ? request.topic().trim() : null);
-            message = coachService.spanishOpeningPrompt(
-                    newMeta.topic(),
-                    StringUtils.hasText(message) ? message.trim() : null);
+            newMeta = language.start(StringUtils.hasText(request.topic()) ? request.topic().trim() : null,
+                    languageCoaches.coachesDir());
+            message = language.openingPrompt(newMeta.topic(), StringUtils.hasText(message) ? message.trim() : null);
         } else if (coach == CoachType.CLAUDE_ARCHITECT) {
             newMeta = coachService.startClaudeArchitect(request.topic().trim());
             message = coachService.claudeOpeningInstruction(newMeta);
@@ -195,9 +204,10 @@ public class ChatController {
         } else if (coach == CoachType.SYSTEM_DESIGN) {
             newMeta = coachService.startSystemDesign(request.topic().trim());
             message = coachService.systemDesignOpeningInstruction(newMeta);
-        } else if (coach == CoachType.SPANISH_CONVERSATION) {
-            newMeta = coachService.startSpanishConversation();
-            message = CoachService.SPANISH_CONVERSATION_OPENING_INSTRUCTION;
+        } else if (startsConversation) {
+            var language = startedLanguage.get();
+            newMeta = language.startConversation();
+            message = language.profile().prompts().conversationOpening();
         } else if (coach != CoachType.NONE) {
             newMeta = coachService.startCoach(coach);
         }
@@ -208,10 +218,17 @@ public class ChatController {
             folder.saveCoachMeta(conversationId, newMeta);
         // Reuse the just-built meta on a coach-start turn; continuing turns read it from disk.
         var meta = newMeta == null ? folder.coachMeta(conversationId) : Optional.of(newMeta);
-        boolean spanish = meta.map(CoachMeta::coachType).filter(t -> t == CoachType.SPANISH).isPresent();
-        boolean verdicts = spanish && noamGateway.isAvailable(caller);
-        if (spanish && !verdicts) log.info("noam unavailable; 語 verdicts off for this turn");
-        String system = meta.map(m -> coachService.systemPrompt(m, verdicts)).orElse(null);
+        // The chat's language coach (語 or 谈), from the meta so a continuing turn finds it too.
+        var language = meta.flatMap(m -> languageCoaches.forType(m.coachType()));
+        var profile = language.map(LanguageCoach::profile).orElse(null);
+        // A profile is only ever found through a present meta.
+        boolean languageChat = profile != null && meta.get().coachType() == profile.coachType();
+        boolean conversationChat = profile != null && meta.get().coachType() == profile.conversationType();
+        boolean verdicts = languageChat && noamGateway.isAvailable(caller, profile);
+        if (languageChat && verdicts == false) log.info("noam unavailable; 語 verdicts off for this turn");
+        String system = meta.map(m -> language.isPresent()
+                ? language.get().systemPrompt(m, verdicts)
+                : coachService.systemPrompt(m)).orElse(null);
 
         folder.appendMessage(conversationId, "user", message, model.value(), effort, uploaded);
         String answer;
@@ -221,26 +238,21 @@ public class ChatController {
             folder.rollbackLastUserTurn(conversationId);
             throw e;
         }
-        VerdictParser.Verdicts parsed = verdicts ? VerdictParser.parse(answer) : null;
-        if (verdicts && parsed == null) log.debug("No 語 verdict block in the answer");
-        String finalAnswer = parsed != null ? parsed.strippedAnswer() : answer;
+        VerdictParser.Verdicts parsed = verdicts ? VerdictParser.parse(answer, profile.markers()) : null;
+        String finalAnswer = parsed == null ? answer : parsed.strippedAnswer();
         folder.appendMessage(conversationId, "assistant", finalAnswer, model.value(), effort);
-        if (parsed != null) reviewReporter.report(caller, parsed.items());
+        if (parsed != null) reviewReporter.report(caller, profile, parsed.items());
 
-        var sentences = meta
-                .filter(m -> m.coachType() == CoachType.SPANISH)
-                .map(__ -> ConversationHistory.parseSentences(finalAnswer))
-                .orElse(null);
+        var sentences = languageChat ? ConversationHistory.parseSentences(finalAnswer) : null;
         var question = meta
                 .filter(m -> m.coachType() == CoachType.CLAUDE_ARCHITECT)
                 .map(__ -> QuestionParser.parse(finalAnswer))
                 .orElse(null);
-        var conversation = meta.filter(m -> m.coachType() == CoachType.SPANISH_CONVERSATION);
-        if (conversation.isEmpty())
+        if (conversationChat == false)
             return new ChatResponse(finalAnswer, model, conversationId, sentences, question, null);
         // 谈: the raw reply (both blocks) stays persisted; the client gets only the spoken text.
-        var reply = ConversationReplyParser.parse(finalAnswer);
-        captureConversationTopic(folder, conversationId, conversation.get(), reply.topic());
+        var reply = ConversationReplyParser.parse(finalAnswer, profile.markers());
+        captureConversationTopic(folder, conversationId, meta.get(), reply.topic());
         return new ChatResponse(reply.spokenText(), model, conversationId, sentences, question, reply.corrections());
     }
 
@@ -251,14 +263,17 @@ public class ChatController {
     private void captureConversationTopic(ConversationFolder folder, String conversationId, CoachMeta meta,
                                           String topic) {
         if (meta.topic() != null || topic == null) return;
-        if (ConversationHistory.userReplies(folder, conversationId) < CoachService.CONVERSATION_TOPIC_AFTER_ROUNDS)
+        if (ConversationHistory.userReplies(folder, conversationId) < LanguageCoach.CONVERSATION_TOPIC_AFTER_ROUNDS)
             return;
         folder.saveCoachMeta(conversationId, new CoachMeta(meta.coachType(), meta.promptFile(), topic));
     }
 
-    @GetMapping("/coaches/spanish/topics")
-    public List<TopicSection> spanishTopics() {
-        return coachService.spanishTopics();
+    /** A language coach's topic sections, e.g. {@code /coaches/spanish/topics}; the other coaches have literal routes. */
+    @GetMapping("/coaches/{key}/topics")
+    public List<TopicSection> languageTopics(@PathVariable String key) {
+        var language = languageCoaches.forKey(key)
+                .orElseThrow(() -> new ConversationNotFoundException("Unknown coach: " + key));
+        return language.topics(languageCoaches.coachesDir());
     }
 
     @GetMapping("/coaches/claude-architect/topics")
