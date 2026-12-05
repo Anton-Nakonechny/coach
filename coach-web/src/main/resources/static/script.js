@@ -50,9 +50,9 @@ let models = [];
 let effortLevels = [];
 let pendingAttachments = []; // [{id, file, kind, objectUrl?}]
 let conversationCoach = {};  // conversationId -> coachType slug ('none' for plain chats)
-let activeSetup = null;   // null | 'spanish' | 'spanish-words' | 'claude-architect' | 'java' | 'system-design' | 'noam'
+let activeSetup = null;   // null | 'language' | 'language-words' | 'claude-architect' | 'java' | 'system-design' | 'noam'
 let selectedTopic = null;
-let spanishTopics = null;
+const languageTopics = {};  // LANGUAGES key -> its cached { level, topics } sections
 let certTopics = null;
 let javaTopicsCache = null;
 let systemDesignTopicsCache = null;
@@ -62,10 +62,133 @@ let systemDesignDrills = new Set(); // conversationIds of System Design Fundamen
 // clicking "Next question" — consumed by the very next assistant reply's activateQuiz()
 // call, then reset. Never set on a reload/history open, so controls stay absent there.
 let javaAwaitingQuestion = false;
-let spanishMode = 'language';  // 'language' (語) | 'words' (字)
+let languageMode = 'language';  // the active language line's glyph: 'language' (語) | 'words' (字) | 'documents' (文) | 'conversation' (谈)
 let pendingMissedWords = null; // word list string for "practice missed" flow
 
-const SPANISH_WELCOME = 'Nuevo chat. Elige un modelo a la izquierda y un tema abajo, e introduce una lista de palabras para practicar.';
+// One entry per language coach; each owns a line in the coach panel (radio + 語/字/文/谈
+// toggle, both tagged data-language="<key>"). Everything language-specific the client
+// does goes through the active entry:
+//   key       radio value, data-language, /api/<key>/words/*, /api/coaches/<key>/topics
+//   slug      coachType of a 語 chat (and the 字 seed's practice chat)
+//   convSlug  coachType of a 谈 chat — its own type on the server, a glyph of this line here
+//   locale    speech recognition/synthesis and date formatting
+//   noamLang / refLang  the noam profile this line needs (studyLang / refLang), and the
+//             `language` sent with noam documents, uploads and lexeme-states
+//   cssClass  sidebar row class
+//   strings   UI chrome, in the language studied (a function takes arguments)
+const LANGUAGES = {
+    spanish: {
+        key: 'spanish',
+        slug: 'spanish',
+        convSlug: 'spanish-conversation',
+        locale: 'es-ES',
+        noamLang: 'es',
+        refLang: 'en',
+        cssClass: 'spanish-chat',
+        strings: {
+            welcome: 'Nuevo chat. Elige un modelo a la izquierda y un tema abajo, e introduce una lista de palabras para practicar.',
+            wordsPrompt: glyph => `Modo ${glyph} — vocabulario. Escribe o pega palabras en español separadas por comas.`,
+            pickTopic: 'Elige un tema primero',
+            pickDocument: 'Elige un documento primero',
+            answerPlaceholder: 'español…',
+            check: 'Comprobar ✓',
+            setExpired: 'El conjunto de palabras ha expirado. Vuelve a introducir las palabras.',
+            again: glyph => `De nuevo ${glyph}`,
+            // Agrees with the count: 1 → "la falla", N → "las N fallas".
+            practicePrefix: (count, kind) => {
+                const [one, many] = kind === 'phrase' ? ['frase', 'frases'] : ['falla', 'fallas'];
+                return count === 1 ? `Practicar la ${one} en modo ` : `Practicar las ${count} ${many} en modo `;
+            },
+            micLabel: 'Hablar',
+            speakLabel: 'Leer respuestas en voz alta',
+            summaryLabel: 'Resumen de correcciones',
+            micBlocked: 'Micrófono bloqueado: permítelo en los ajustes del sitio',
+            micError: error => `Error del micrófono: ${error}`,
+            replay: 'Escuchar otra vez',
+            correctionsTitle: 'Correcciones de tu mensaje',
+            summaryTitle: 'Resumen de la conversación',
+            summaryConfirmTitle: 'Terminar la conversación',
+            summaryConfirmMessage: 'Se creará el resumen de correcciones y la conversación quedará cerrada.',
+            summaryConfirmLabel: 'Resumir',
+            summaryBusyLabel: 'Resumiendo…',
+            summaryFailed: 'No se pudo crear el resumen',
+            summarized: 'Resumida',
+            // 文 (noam.js)
+            noamUnavailable: 'noam no está disponible',
+            noamUnavailableError: 'noam no está disponible.',
+            noamNoProfile: 'sin perfil de español en noam',
+            documentsTab: 'Documentos',
+            queueTab: 'Cola',
+            docStatus: { UPLOADED: 'procesando', PARSED: 'procesando', EXTRACTED: 'listo', FAILED: 'fallido' },
+            uploadDocument: 'Subir documento',
+            refresh: 'Actualizar',
+            loadingDocuments: 'Cargando documentos…',
+            documentsLoadFailed: 'No se pudieron cargar los documentos.',
+            retry: 'Reintentar',
+            noDocuments: 'Todavía no hay documentos en español. Sube uno para empezar.',
+            untitled: '(sin título)',
+            deleteDocument: 'Eliminar documento',
+            deleteDocumentMessage: title => `¿Eliminar «${title}»? Las palabras que ya has aprendido se conservan.`,
+            deleteLabel: 'Eliminar',
+            deleteBusyLabel: 'Eliminando…',
+            deleteFailed: status => `Error al eliminar (HTTP ${status})`,
+            noNewWords: 'No hay palabras nuevas.',
+            back: 'Volver',
+            selectAll: 'Seleccionar todo',
+            proceed: 'Continuar',
+            loadingWords: 'Cargando palabras…',
+            wordsLoadFailed: 'No se pudieron cargar las palabras.',
+            studyWord: term => `Estudiar ${term}`,
+            markKnown: 'conocida',
+            markIgnored: 'ignorar',
+            noTranslation: 'Las palabras seleccionadas no tienen traducción — elige otras.',
+            saveFailed: status => `Error al guardar (HTTP ${status})`,
+            noDueWords: 'No hay palabras pendientes.',
+            pickTopicForMissed: glyph => `Elige un tema para practicar las palabras falladas en modo ${glyph}.`,
+            dropToUpload: 'Suelta el archivo para subirlo',
+            retryUpload: 'Reintentar subida',
+            fileTooLarge: 'El archivo supera el límite de 32 MB.',
+            uploadFailed: status => `Error al subir (HTTP ${status})`,
+            noamUnreachable: 'No se pudo conectar con noam. Comprueba tu conexión e inténtalo de nuevo.',
+            noamHttpError: raw => `noam devolvió un error (${raw}).`,
+            close: 'Cerrar',
+            cancel: 'Cancelar',
+            fileLabel: 'Archivo',
+            titleLabel: 'Título (opcional)',
+            titlePlaceholder: 'Título del documento',
+            upload: 'Subir',
+            uploading: 'Subiendo…',
+            pickFile: 'Elige un archivo primero.',
+        },
+    },
+};
+let activeLanguage = 'spanish';   // the LANGUAGES key the coach panel last put in front
+
+/** The active language's LANGUAGES entry. */
+function lang() {
+    return LANGUAGES[activeLanguage];
+}
+
+/** The active language's UI string; a function-valued one is called with `args`. */
+function t(key, ...args) {
+    const s = lang().strings[key];
+    return typeof s === 'function' ? s(...args) : s;
+}
+
+/** The language whose 語 or 谈 chats carry this coachType, or null. */
+function languageForSlug(coachType) {
+    return Object.values(LANGUAGES).find(l => l.slug === coachType || l.convSlug === coachType) || null;
+}
+
+const isConversationSlug = coachType => !!languageForSlug(coachType) && languageForSlug(coachType).convSlug === coachType;
+
+// A chat's language comes to the front before its bubbles are drawn, so the corrections
+// and summary cards they contain speak the chat's language, not the last one picked.
+function activateLanguageOf(coachType) {
+    const language = languageForSlug(coachType);
+    if (language) activeLanguage = language.key;
+}
+
 const CLAUDE_WELCOME = 'New chat. Pick a topic below — I will quiz you with exam-style multiple-choice questions and explain every answer.';
 const JAVA_WELCOME = 'New chat. Pick a topic below, or Random question — I will ask interview-style Java questions one at a time and grade every answer.';
 const SYSTEM_DESIGN_WELCOME = 'New chat. Pick a case below, or Random case — I will run a mock system design interview: ask me for requirements, think aloud, and attach a sketch image when you want me to look at a diagram. Fundamentals drill quizzes concepts and numbers instead.';
@@ -74,10 +197,6 @@ const NEXT_QUESTION = 'Next question.';
 const JAVA_HINT = 'Give me a hint.';
 const JAVA_REVEAL = 'Reveal the answer.';
 const GLYPH_LABELS = { '語': 'language mode', '字': 'words mode', '文': 'documents mode', '谈': 'conversation mode' };
-// 谈 is its own coach type on the server, but in the panel it is a glyph of Español.
-const CONVERSATION_SLUG = 'spanish-conversation';
-const CONVERSATION_LANG = 'es-ES';
-const MIC_BLOCKED = 'Micrófono bloqueado: permítelo en los ajustes del sitio';
 const voice = window.coachVoice || null;
 
 marked.use({ renderer: { link(token) {
@@ -126,7 +245,7 @@ let chatMessages, chatInput, sendButton, modelButtons, effortSelect, effortNote,
     conversationList, clearAllButton, attachButton, fileInput, attachmentStrip,
     composerError, dropOverlay, coachNote, offlineBanner,
     sidebar, coachPanel, sidebarToggle, coachToggle, drawerBackdrop,
-    spanishModeToggle, micButton, speakButton, summaryButton,
+    micButton, speakButton, summaryButton,
     sidebarCollapse, coachCollapse, sidebarRestore, coachRestore;
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -150,7 +269,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     sidebarToggle      = document.getElementById('sidebarToggle');
     coachToggle        = document.getElementById('coachToggle');
     drawerBackdrop     = document.getElementById('drawerBackdrop');
-    spanishModeToggle  = document.getElementById('spanishModeToggle');
     micButton          = document.getElementById('micButton');
     speakButton        = document.getElementById('speakButton');
     summaryButton      = document.getElementById('summaryButton');
@@ -238,11 +356,11 @@ function setupEventListeners() {
     // Crossing the breakpoint (rotation, resize) clears drawer state so the
     // desktop layout never inherits a stale .open class or visible backdrop.
     mobileQuery.addEventListener('change', (e) => { if (!e.matches) closeDrawers(); });
-    // 語/字/文 mode toggle — each glyph button selects its own mode directly
-    spanishModeToggle.addEventListener('click', (e) => {
+    // 語/字/文/谈 mode toggles — each glyph button selects its own mode of its own line
+    languageModeToggles().forEach(toggle => toggle.addEventListener('click', (e) => {
         const mode = e.target.dataset.mode;
-        if (mode) selectSpanishMode(mode);
-    });
+        if (mode) selectLanguageMode(mode, toggle.dataset.language);
+    }));
     // Persist before the tab can be discarded, and retry the outbox whenever the
     // device comes back — a phone waking on the home network usually only fires
     // visibilitychange, never a reload.
@@ -270,7 +388,12 @@ let listening = null;     // { stop() } while the mic is open
 let voiceChatId = null;   // the 谈 conversation the voice controls currently belong to
 
 function isVoiceChat() {
-    return !!currentConversationId && conversationCoach[currentConversationId] === CONVERSATION_SLUG;
+    return !!currentConversationId && isConversationSlug(conversationCoach[currentConversationId]);
+}
+
+// The open 谈 chat's speech locale: its own language's, whichever line is in front.
+function voiceLocale() {
+    return (languageForSlug(conversationCoach[currentConversationId]) || lang()).locale;
 }
 
 function stopVoice() {
@@ -300,12 +423,25 @@ function syncVoiceControls() {
     }
     micButton.hidden = !(id && voice?.supported);
     speakButton.hidden = !(id && voice?.canSpeak);
+    if (id) labelVoiceControls();
     speakButton.setAttribute('aria-pressed', String(!!voice?.prefs.autoSpeak));
     syncSummaryButton();
 }
 
+// The markup's labels are the first language's; a 谈 chat relabels them in its own.
+function labelVoiceControls() {
+    const label = (button, key) => {
+        if (!button) return;
+        button.setAttribute('aria-label', t(key));
+        button.title = t(key);
+    };
+    label(micButton, 'micLabel');
+    label(speakButton, 'speakLabel');
+    label(summaryButton, 'summaryLabel');
+}
+
 function speakLive(text) {
-    if (isVoiceChat() && voice?.canSpeak && voice.prefs.autoSpeak) voice.speak(text, CONVERSATION_LANG);
+    if (isVoiceChat() && voice?.canSpeak && voice.prefs.autoSpeak) voice.speak(text, voiceLocale());
 }
 
 function toggleAutoSpeak() {
@@ -331,7 +467,7 @@ function toggleListening() {
     // Amber until the browser's audio actually flows, so nobody talks into a closed mic.
     micButton.classList.add('connecting');
     const session = listening = voice.listen({
-        lang: CONVERSATION_LANG,
+        lang: voiceLocale(),
         onReady: () => {
             if (listening !== session) return;
             micButton.classList.replace('connecting', 'listening');
@@ -341,8 +477,8 @@ function toggleListening() {
         onError: error => {
             if (error === 'aborted' || error === 'no-speech') return;
             composerError.textContent = error === 'not-allowed' || error === 'service-not-allowed'
-                ? MIC_BLOCKED
-                : `Error del micrófono: ${error}`;
+                ? t('micBlocked')
+                : t('micError', error);
         },
         onEnd: () => {
             if (listening !== session) return;
@@ -400,7 +536,7 @@ function buildSummaryCard(summary) {
     card.className = 'summary-card';
     const title = document.createElement('div');
     title.className = 'corrections-title';
-    title.textContent = 'Resumen de la conversación';
+    title.textContent = t('summaryTitle');
     card.appendChild(title);
     summary.items.forEach(item => {
         const row = document.createElement('div');
@@ -430,7 +566,7 @@ function addSummaryMessage(summary) {
     contentDiv.appendChild(buildSummaryCard(summary));
     const phrases = summary.items.map(i => i.phrase);
     if (phrases.length) {
-        const practice = missedButton(phrases, '語', () => practiceSummary(phrases), ['frase', 'frases']);
+        const practice = missedButton(phrases, '語', () => practiceSummary(phrases), 'phrase');
         practice.classList.add('summary-practice');
         contentDiv.appendChild(practice);
     }
@@ -445,10 +581,10 @@ function confirmSummary() {
     const id = currentConversationId;
     if (!id || isClosedChat()) return;
     openConfirmModal({
-        title: 'Terminar la conversación',
-        message: 'Se creará el resumen de correcciones y la conversación quedará cerrada.',
-        confirmLabel: 'Resumir',
-        busyLabel: 'Resumiendo…',
+        title: t('summaryConfirmTitle'),
+        message: t('summaryConfirmMessage'),
+        confirmLabel: t('summaryConfirmLabel'),
+        busyLabel: t('summaryBusyLabel'),
         onConfirm: () => createSummary(id),
     });
 }
@@ -460,7 +596,7 @@ async function postSummary(id) {
         body: JSON.stringify({ model: currentModel, effort: currentEffort }),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new Error(data.message || 'No se pudo crear el resumen'), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(data.message || t('summaryFailed')), { status: response.status });
     return data;
 }
 
@@ -504,12 +640,12 @@ function buildReplayButton(content) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'icon-button replay-button';
-    btn.setAttribute('aria-label', 'Escuchar otra vez');
-    btn.title = 'Escuchar otra vez';
+    btn.setAttribute('aria-label', t('replay'));
+    btn.title = t('replay');
     btn.textContent = '▶';
     btn.addEventListener('click', () => {
         voice.cancel();
-        voice.speak(content, CONVERSATION_LANG);
+        voice.speak(content, voiceLocale());
     });
     return btn;
 }
@@ -520,7 +656,7 @@ function buildCorrectionsCard(corrections) {
     card.className = 'corrections-card';
     const title = document.createElement('div');
     title.className = 'corrections-title';
-    title.textContent = 'Correcciones de tu mensaje';
+    title.textContent = t('correctionsTitle');
     card.appendChild(title);
     corrections.forEach(({ original, corrected, explanation }) => {
         const row = document.createElement('div');
@@ -664,7 +800,8 @@ function saveDraftNow() {
         conversationId: currentConversationId,
         coachType: conversationCoach[currentConversationId] || 'none',
         composerText: chatInput.value,
-        spanishMode,
+        language: activeLanguage,
+        languageMode,
         activeSetup,
         // Travels with the snapshot because the turns it groups do: a reload
         // between two offline sends would otherwise mint a fresh key for the
@@ -696,6 +833,9 @@ function clearDraft() {
  * always has. Returns true when it took over the screen, so the caller can skip
  * startNewChat().
  */
+// 'spanish-words' is what a draft saved before the language map called the 字 screen.
+const isWordsSetup = setup => setup === 'language-words' || setup === 'spanish-words';
+
 function restoreDraft() {
     const draft = readJson(DRAFT_KEY);
     if (!draft || !draft.messages || !draft.messages.length) return false;
@@ -707,8 +847,9 @@ function restoreDraft() {
     // start clean — carrying the typed text across, since that much does survive.
     // 字 is the exception, and the reason this is a split rather than a blanket
     // bail: its entire UI *is* that one bubble, so it restores faithfully.
-    const gridSetup = draft.activeSetup && draft.activeSetup !== 'spanish-words';
-    // Español is the one setup that lets a real turn be sent from its own screen
+    const wordsSetup = isWordsSetup(draft.activeSetup);
+    const gridSetup = draft.activeSetup && !wordsSetup;
+    // A language line is the one setup that lets a real turn be sent from its own screen
     // (once a topic is picked), and activeSetup only clears when the answer
     // arrives — so a queued turn can be sitting inside a grid snapshot. It
     // outranks the orphaned welcome: wiping the pane would take its bubble with
@@ -725,6 +866,8 @@ function restoreDraft() {
     currentConversationId = draft.conversationId || null;
     const coachType = draft.coachType || 'none';
     if (currentConversationId) conversationCoach[currentConversationId] = coachType;
+    if (LANGUAGES[draft.language]) activeLanguage = draft.language;
+    activateLanguageOf(coachType);
 
     chatMessages.innerHTML = '';
     draft.messages.forEach(m => {
@@ -741,9 +884,9 @@ function restoreDraft() {
     // posting it to /api/chat as prose. A grid setup that got this far did so on
     // the strength of its queued turn and its grid is gone, so keeping its name
     // would only make sendMessage refuse the next message ("Elige un tema primero").
-    activeSetup = draft.activeSetup === 'spanish-words' ? 'spanish-words' : null;
+    activeSetup = wordsSetup ? 'language-words' : null;
     setCoachRadio(coachType);
-    setSpanishMode(coachType === CONVERSATION_SLUG ? 'conversation' : draft.spanishMode || 'language');
+    setLanguageMode(isConversationSlug(coachType) ? 'conversation' : draft.languageMode || draft.spanishMode || 'language');
     highlightActiveConversation();
     activateQuiz();
     return true;
@@ -1010,17 +1153,29 @@ function renderOutboxNote() {
     offlineBanner.hidden = !text;
 }
 
-function setSpanishMode(mode) {
-    spanishMode = mode;
-    if (!spanishModeToggle) return;
-    spanishModeToggle.querySelectorAll('.mode-btn').forEach(b => {
-        const active = b.dataset.mode === mode;
-        b.classList.toggle('active', active);
-        b.setAttribute('aria-pressed', String(active));
+function languageModeToggles() {
+    return [...document.querySelectorAll('.language-mode-toggle')];
+}
+
+/** The 語/字/文/谈 toggle of one language line (the active one by default), or null. */
+function languageModeToggle(key = activeLanguage) {
+    return document.querySelector(`.language-mode-toggle[data-language="${key}"]`);
+}
+
+// Paints the active line's glyph; every other line rests on 語.
+function setLanguageMode(mode) {
+    languageMode = mode;
+    languageModeToggles().forEach(toggle => {
+        const shown = toggle.dataset.language === activeLanguage ? mode : 'language';
+        toggle.querySelectorAll('.mode-btn').forEach(b => {
+            const active = b.dataset.mode === shown;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-pressed', String(active));
+        });
     });
 }
 
-// Selecting any glyph also selects the Español coach. Right after word feedback,
+// Selecting any glyph also selects its language's coach. Right after word feedback,
 // choosing 語/字 re-drills the missed words — into sentence practice or a fresh
 // quiz — the same outcome as the two in-dialog buttons.
 function hintsFromOpenChat() {
@@ -1040,19 +1195,22 @@ function hintsFromOpenChat() {
 // Per-glyph dispatch: 語/字 keep every side-effect the old flip handler had
 // (missed-words shortcuts, re-drilling an open 語 chat); 文 always opens the
 // noam documents shell with none of those shortcuts.
-function selectSpanishMode(mode) {
+function selectLanguageMode(mode, key = activeLanguage) {
     // Re-clicking the already-active glyph is a no-op — it must not discard an
-    // open chat via onCoachSelected('spanish') → resetToSetup(). The one
+    // open chat via onCoachSelected(<language>) → resetToSetup(). The one
     // exception: a pending missed-words drill still needs to fire even when its
     // glyph is already the active mode (e.g. re-clicking 語 after word feedback).
     // 谈 is exempt while no open 谈 chat can take a turn (none open, or a closed one):
     // its click is what starts one.
     const startsConversation = mode === 'conversation' && (!isVoiceChat() || isClosedChat());
-    if (mode === spanishMode && !startsConversation && !(pendingMissedWords && pendingMissedWords.length)) return;
-    setCoachRadio('spanish');
-    setSpanishMode(mode);
+    const sameLine = key === activeLanguage;
+    if (sameLine && mode === languageMode && !startsConversation && !(pendingMissedWords && pendingMissedWords.length)) return;
+    // Missed words and an open chat's hints are the previous line's vocabulary.
+    if (!sameLine) pendingMissedWords = null;
+    setCoachRadio(key);
+    setLanguageMode(mode);
     if (mode === 'conversation') {
-        startSpanishConversation();
+        startLanguageConversation();
         return;
     }
     if (mode === 'documents') {
@@ -1064,9 +1222,9 @@ function selectSpanishMode(mode) {
         else retryMissedInWords(pendingMissedWords);
         return;
     }
-    const hints = mode === 'words' ? hintsFromOpenChat() : [];
+    const hints = mode === 'words' && sameLine ? hintsFromOpenChat() : [];
     if (hints.length) retryMissedInWords(hints);
-    else onCoachSelected('spanish');
+    else onCoachSelected(key);
 }
 
 // ── Mobile drawers ───────────────────────────────────────────
@@ -1098,8 +1256,13 @@ function toggleDrawer(panel, toggle) {
 // fresh coach chat and stays there; opening a conversation from history sets the radio
 // to its stored coach (a programmatic check fires no change event, so this never loops).
 function setCoachRadio(value) {
-    // 谈 chats have a coach type of their own but live under the Español radio.
-    if (value === CONVERSATION_SLUG) value = 'spanish';
+    // 語 and 谈 chats have coach types of their own but live under their language's radio,
+    // and checking that radio puts the language in front.
+    const language = LANGUAGES[value] || languageForSlug(value);
+    if (language) {
+        activeLanguage = language.key;
+        value = language.key;
+    }
     const radio = document.querySelector(`input[name="coach"][value="${value}"]`)
         || document.querySelector('input[name="coach"][value="none"]');
     radio.checked = true;
@@ -1110,7 +1273,7 @@ function setCoachRadiosDisabled(disabled) {
 }
 
 // Clear the state that drives sendMessage's dispatch (as opposed to
-// spanishMode, which only drives the 語/字/文 glyph pixels). Anything that
+// languageMode, which only drives the 語/字/文/谈 glyph pixels). Anything that
 // enters a coach setup screen or opens a persisted conversation must call
 // this so sendMessage doesn't keep routing to a setup that's no longer shown.
 function resetSetupState() {
@@ -1127,18 +1290,23 @@ async function onCoachSelected(value) {
         startNewChat();
         return;
     }
-    if (value === 'spanish') {
-        if (spanishMode === 'words') {
+    if (LANGUAGES[value]) {
+        // A radio click on another line arrives with the previous line's glyph still set.
+        if (value !== activeLanguage) {
+            activeLanguage = value;
+            setLanguageMode('language');
+        }
+        if (languageMode === 'words') {
             enterWordsSetup();
-        } else if (spanishMode === 'documents') {
+        } else if (languageMode === 'documents') {
             enterNoamSetup();
-        } else if (spanishMode === 'conversation') {
+        } else if (languageMode === 'conversation') {
             // Only an explicit 谈 click starts a (billed) conversation: the radio,
             // left on 谈 by an earlier chat, falls back to the 語 setup screen.
-            setSpanishMode('language');
-            enterSpanishSetup();
+            setLanguageMode('language');
+            enterLanguageSetup();
         } else {
-            enterSpanishSetup();
+            enterLanguageSetup();
         }
         return;
     }
@@ -1210,13 +1378,13 @@ async function startCoachChat(body, errorLabel, openOpts, onFailure) {
 // A second 谈 tap while the first start is in flight would mint a second chat.
 let conversationStarting = false;
 
-async function startSpanishConversation() {
+async function startLanguageConversation() {
     if (conversationStarting) return;
     conversationStarting = true;
     try {
         const data = await startCoachChat({
             message: '',
-            coachType: CONVERSATION_SLUG,
+            coachType: lang().convSlug,
             model: currentModel,
             effort: currentEffort,
         }, 'Failed to start conversation');
@@ -1226,17 +1394,18 @@ async function startSpanishConversation() {
     }
 }
 
-async function enterSpanishSetup() {
+async function enterLanguageSetup() {
+    const key = activeLanguage;
     const topics = await enterTopicSetup({
-        welcome: SPANISH_WELCOME,
-        setupName: 'spanish',
-        endpoint: '/coaches/spanish/topics',
+        welcome: t('welcome'),
+        setupName: 'language',
+        endpoint: `/coaches/${key}/topics`,
         gridId: 'topicGrid',
-        cached: spanishTopics,
-        render: renderSpanishTopicSections,
-        onPick: t => { selectedTopic = t; setActive('.topic-button', 'topic', t); },
+        cached: languageTopics[key],
+        render: renderLanguageTopicSections,
+        onPick: topic => { selectedTopic = topic; setActive('.topic-button', 'topic', topic); },
     });
-    if (topics) spanishTopics = topics;
+    if (topics) languageTopics[key] = topics;
 }
 
 // Clear the chat pane back to an in-panel setup screen — no conversation open.
@@ -1252,8 +1421,8 @@ function resetToSetup() {
 function enterWordsSetup() {
     resetToSetup();
     pendingMissedWords = null;
-    addMessage(`Modo <span data-tooltip="${GLYPH_LABELS['字']}">字</span> — vocabulario. Escribe o pega palabras en español separadas por comas.`, 'assistant');
-    activeSetup = 'spanish-words';
+    addMessage(t('wordsPrompt', `<span data-tooltip="${GLYPH_LABELS['字']}">字</span>`), 'assistant');
+    activeSetup = 'language-words';
 }
 
 // Fetch one coach's topic list. Split out of enterTopicSetup because that function
@@ -1307,9 +1476,9 @@ function renderTopicGrid(gridId, topics, onClick) {
     chatMessages.appendChild(grid);
 }
 
-// Spanish topics arrive as ordered { level, topics } sections; render each as a
+// Language topics arrive as ordered { level, topics } sections; render each as a
 // labelled column (e.g. B1, B2) of buttons in workbook order.
-function renderSpanishTopicSections(gridId, sections, onClick) {
+function renderLanguageTopicSections(gridId, sections, onClick) {
     const wrap = document.createElement('div');
     wrap.className = 'topic-sections';
     wrap.id = gridId;
@@ -1727,20 +1896,20 @@ async function sendMessage() {
     if (readOnlyView) return;
     const message = chatInput.value.trim();
     if (!message && pendingAttachments.length === 0) return;
-    if (activeSetup === 'spanish' && !selectedTopic) {
-        composerError.textContent = 'Elige un tema primero';
+    if (activeSetup === 'language' && !selectedTopic) {
+        composerError.textContent = t('pickTopic');
         return;
     }
     if (activeSetup === 'claude-architect' || activeSetup === 'java' || activeSetup === 'system-design') {
         composerError.textContent = 'Select a topic first';
         return;
     }
-    if (activeSetup === 'spanish-words') {
+    if (activeSetup === 'language-words') {
         translateWords(message);
         return;
     }
     if (activeSetup === 'noam') {
-        composerError.textContent = 'Elige un documento primero';
+        composerError.textContent = t('pickDocument');
         return;
     }
 
@@ -1758,7 +1927,7 @@ async function sendMessage() {
     sendButton.disabled = true;
     attachButton.disabled = true;
 
-    const isSpanishFirst = activeSetup === 'spanish';
+    const isLanguageFirst = activeSetup === 'language';
     const userBubble = addMessage(message, 'user', attachmentsSnapshot);
     if (summaryButton) summaryButton.hidden = true;   // no summary of a chat mid-turn
 
@@ -1778,7 +1947,7 @@ async function sendMessage() {
         // the server recognises the second copy and answers it with the first
         // one's response instead of persisting the turn again.
         clientTurnId: newId(),
-        ...(activeSetup === 'spanish' && { coachType: 'spanish', topic: selectedTopic }),
+        ...(isLanguageFirst && { coachType: lang().slug, topic: selectedTopic }),
     };
     const payload = JSON.stringify(body);
 
@@ -1836,7 +2005,7 @@ async function sendMessage() {
         // reaches it, or it will mint a conversation of its own.
         if (!body.conversationId) adoptMintedConversation(pendingChatKey, data.conversationId);
 
-        if (isSpanishFirst) {
+        if (isLanguageFirst) {
             activeSetup = null;
             selectedTopic = null;
             await loadConversations();
@@ -1911,13 +2080,13 @@ async function translateWords(words) {
     sendButton.disabled = true;
     attachButton.disabled = true;
 
-    // The pasted list is not echoed as a message — it would reveal the español we quiz on.
+    // The pasted list is not echoed as a message — it would reveal the words we quiz on.
     const loadingMessage = createLoadingMessage();
     chatMessages.appendChild(loadingMessage);
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
     try {
-        const resp = await apiFetch('/spanish/words/translate', {
+        const resp = await apiFetch(`/${lang().key}/words/translate`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ words, model: currentModel, effort: currentEffort }),
@@ -1942,15 +2111,15 @@ function buildWordCheck(setId, items) {
     const container = document.createElement('div');
     container.className = 'word-check';
 
-    const inputMinWidth = `${Math.max(...items.map(i => i.spanish.length)) + 5}ch`;
+    const inputMinWidth = `${Math.max(...items.map(i => i.answer.length)) + 5}ch`;
 
     const rows = items.map((item, index) => {
         const row = document.createElement('div');
         row.className = 'word-row';
 
-        const english = document.createElement('span');
-        english.className = 'word-english';
-        english.textContent = item.english;
+        const prompt = document.createElement('span');
+        prompt.className = 'word-english';
+        prompt.textContent = item.prompt;
 
         const hint = document.createElement('span');
         hint.className = 'hint-icon';
@@ -1960,8 +2129,8 @@ function buildWordCheck(setId, items) {
         // Clicking escalates the partial hint to the full word (a "full hint"), pins the
         // tooltip, and flags the row so the grade counts it as yellow even when correct.
         hint.addEventListener('click', () => {
-            hint.dataset.tooltip = item.spanish;
-            hint.title = item.spanish;
+            hint.dataset.tooltip = item.answer;
+            hint.title = item.answer;
             hint.classList.add('revealed');
             row.dataset.fullHint = 'true';
         });
@@ -1969,7 +2138,7 @@ function buildWordCheck(setId, items) {
         const input = document.createElement('input');
         input.type = 'text';
         input.className = 'word-answer';
-        input.placeholder = 'español…';
+        input.placeholder = t('answerPlaceholder');
         input.style.minWidth = inputMinWidth;
         // Enter walks down the list; only the last row submits. Submitting early would
         // grade every untouched row as wrong, and a wrong grade is now reported to noam.
@@ -1981,7 +2150,7 @@ function buildWordCheck(setId, items) {
             else checkWords(setId, rows, checkBtn);
         });
 
-        row.appendChild(english);
+        row.appendChild(prompt);
         row.appendChild(hint);
         row.appendChild(input);
         return row;
@@ -1990,7 +2159,7 @@ function buildWordCheck(setId, items) {
 
     const checkBtn = document.createElement('button');
     checkBtn.className = 'topic-button';
-    checkBtn.textContent = 'Comprobar ✓';
+    checkBtn.textContent = t('check');
     checkBtn.style.alignSelf = 'flex-start';
     checkBtn.addEventListener('click', () => checkWords(setId, rows, checkBtn));
     container.appendChild(checkBtn);
@@ -2012,15 +2181,15 @@ async function checkWords(setId, rows, checkBtn) {
     rows.forEach(r => { r.querySelector('.word-answer').disabled = true; });
 
     try {
-        const resp = await apiFetch('/spanish/words/check', {
+        const resp = await apiFetch(`/${lang().key}/words/check`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ setId, answers, hintsUsed }),
         });
         if (resp.status === 404) {
-            addMessage('El conjunto de palabras ha expirado. Vuelve a introducir las palabras.', 'assistant');
+            addMessage(t('setExpired'), 'assistant');
             rows.forEach(r => { r.querySelector('.word-answer').disabled = false; });
-            activeSetup = 'spanish-words';
+            activeSetup = 'language-words';
             return;
         }
         const data = await resp.json();
@@ -2041,14 +2210,14 @@ async function checkWords(setId, rows, checkBtn) {
             if (!result.correct) {
                 const reveal = document.createElement('span');
                 reveal.className = 'word-spanish-reveal';
-                reveal.textContent = result.spanish;
+                reveal.textContent = result.answer;
                 row.appendChild(reveal);
             }
         });
 
         // Review set = wrong OR full-hint words; only clean-correct words are dropped.
-        const review = data.results.filter(r => !r.correct || r.fullHint).map(r => r.spanish);
-        const all = data.results.map(r => r.spanish);
+        const review = data.results.filter(r => !r.correct || r.fullHint).map(r => r.answer);
+        const all = data.results.map(r => r.answer);
         pendingMissedWords = review.length > 0 ? review : null;
 
         const actions = document.createElement('div');
@@ -2059,7 +2228,7 @@ async function checkWords(setId, rows, checkBtn) {
         }
         const again = document.createElement('button');
         again.className = 'topic-button';
-        again.innerHTML = `De nuevo <span data-tooltip="${GLYPH_LABELS['字']}">字</span>`;
+        again.innerHTML = t('again', `<span data-tooltip="${GLYPH_LABELS['字']}">字</span>`);
         again.addEventListener('click', () => retryMissedInWords(all));
         actions.appendChild(again);
         if (checkBtn) checkBtn.hidden = true;
@@ -2071,31 +2240,29 @@ async function checkWords(setId, rows, checkBtn) {
     }
 }
 
-// A result button whose grammar agrees with the miss count (1 → "la falla", N → "las N fallas").
-function missedButton(missed, glyph, onClick, [one, many] = ['falla', 'fallas']) {
+// A result button whose grammar agrees with the count; kind is 'miss' or 'phrase'.
+function missedButton(missed, glyph, onClick, kind = 'miss') {
     const btn = document.createElement('button');
     btn.className = 'topic-button';
-    const prefix = missed.length === 1
-        ? `Practicar la ${one} en modo `
-        : `Practicar las ${missed.length} ${many} en modo `;
+    const prefix = t('practicePrefix', missed.length, kind);
     btn.innerHTML = `${prefix}<span data-tooltip="${GLYPH_LABELS[glyph] || ''}">${glyph}</span>`;
     btn.addEventListener('click', onClick);
     return btn;
 }
 
-// Restart a 字 quiz seeded with only the given (failed) Spanish words.
+// Restart a 字 quiz seeded with only the given (failed) words of the active language.
 function retryMissedInWords(words) {
-    setCoachRadio('spanish');
-    setSpanishMode('words');
+    setCoachRadio(activeLanguage);
+    setLanguageMode('words');
     resetToSetup();
-    activeSetup = 'spanish-words';
+    activeSetup = 'language-words';
     translateWords(words.join(', '));
 }
 
 async function practiceMissed(words) {
     // preserveNoamSource: this conversation carries the SAME missed words a
     // noam-sourced 字 quiz just graded, and the user is expected to return to
-    // 字 — openConversation's setSpanishMode('language') must not wipe the
+    // 字 — openConversation's setLanguageMode('language') must not wipe the
     // lexemeId cache that return trip needs (noam.js Hook #2).
     await seedLanguageChat(words.join(', '), { preserveNoamSource: true });
 }
@@ -2120,7 +2287,7 @@ async function seedLanguageChat(wordStr, openOpts) {
                 message: wordStr,
                 model: currentModel,
                 effort: currentEffort,
-                coachType: 'spanish',
+                coachType: lang().slug,
             }),
         });
         const data = await resp.json();
@@ -2614,7 +2781,7 @@ function setReadOnly(view) {
     applyComposerVisibility();
     // 文 may already be disabled by noam.js (noam unreachable), so the glyphs get
     // back exactly the state they had, not a blanket enable.
-    spanishModeToggle.querySelectorAll('.mode-btn').forEach(b => {
+    document.querySelectorAll('.language-mode-toggle .mode-btn').forEach(b => {
         if (view && !('readOnlyWas' in b.dataset)) {
             b.dataset.readOnlyWas = String(b.disabled);
             b.disabled = true;
@@ -2636,12 +2803,13 @@ async function openOwnedConversation(item) {
         // Before the bubbles go in, so none of them is snapshotted as this page's draft.
         setReadOnly({ ownerId: item.ownerId, ownerEmail: item.ownerEmail, conversationId: item.conversationId });
         chatMessages.innerHTML = '';
+        activateLanguageOf(item.coachType);
         messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question, m.corrections));
         setCoachRadio(item.coachType || 'none');
-        setSpanishMode(item.coachType === CONVERSATION_SLUG ? 'conversation' : 'language');
+        setLanguageMode(isConversationSlug(item.coachType) ? 'conversation' : 'language');
         highlightActiveConversation();
         coachNote.textContent = '';
-        if (item.coachType === CONVERSATION_SLUG) await loadSummaryInto(item.conversationId);
+        if (isConversationSlug(item.coachType)) await loadSummaryInto(item.conversationId);
     } catch (e) {
         console.error(e);
         coachNote.textContent = 'Failed to load conversation — refresh or click it in the sidebar.';
@@ -2684,16 +2852,18 @@ async function loadConversations() {
                 btn.appendChild(systemDesignLogoIcon());
                 btn.appendChild(document.createTextNode(item.preview.replace(/^System Design\s*·\s*/, '')));
             } else {
-                if (item.coachType === 'spanish' || item.coachType === CONVERSATION_SLUG) btn.classList.add('spanish-chat');
+                const language = languageForSlug(item.coachType);
+                if (language) btn.classList.add('language-chat', language.cssClass);
                 else if (item.coachType) btn.classList.add('coach-chat');
                 btn.textContent = item.preview;
             }
             btn.title = btn.textContent;
             if (item.summarized) {
                 const badge = document.createElement('span');
+                const label = (languageForSlug(item.coachType) || lang()).strings.summarized;
                 badge.className = 'summary-badge';
-                badge.setAttribute('aria-label', 'Resumida');
-                badge.title = 'Resumida';
+                badge.setAttribute('aria-label', label);
+                badge.title = label;
                 badge.innerHTML = SUMMARY_SVG;
                 btn.appendChild(badge);
             }
@@ -2768,18 +2938,19 @@ async function openConversation(conversationId, opts) {
         setReadOnly(null);
         currentConversationId = conversationId;
         chatMessages.innerHTML = '';
+        const coach = conversationCoach[conversationId] || 'none';
+        activateLanguageOf(coach);
         messages.forEach(m => addMessage(m.content, m.role, m.attachments, m.sentences, m.question, m.corrections));
         highlightActiveConversation();
-        const coach = conversationCoach[conversationId] || 'none';
         setCoachRadio(coach);
         // Words/documents modes are client-only overlays on top of a persisted
         // 語 chat — no stored conversation is ever "in" 字 or 文. Reset the
         // glyph so it doesn't keep showing whatever mode was active before,
         // and reset the setup-dispatch state alongside it so sendMessage
         // doesn't keep routing to whatever setup screen was open before.
-        // opts forwards through to setSpanishMode (e.g. practiceMissed's
+        // opts forwards through to setLanguageMode (e.g. practiceMissed's
         // preserveNoamSource) — every other caller omits it and behaves as before.
-        setSpanishMode(coach === CONVERSATION_SLUG ? 'conversation' : 'language', opts);
+        setLanguageMode(isConversationSlug(coach) ? 'conversation' : 'language', opts);
         resetSetupState();
         // resetSetupState() just cleared javaAwaitingQuestion — the one caller that
         // needs it to survive into this activateQuiz() call (startJavaChat, via
@@ -2787,7 +2958,7 @@ async function openConversation(conversationId, opts) {
         // conversation from history, a reload) keeps controls absent as intended.
         if (opts && opts.preserveJavaFlow) javaAwaitingQuestion = true;
         activateQuiz();
-        if (coach === CONVERSATION_SLUG) await loadSummaryInto(conversationId);
+        if (isConversationSlug(coach)) await loadSummaryInto(conversationId);
     } catch (e) {
         console.error(e);
         coachNote.textContent = 'Failed to load conversation — refresh or click it in the sidebar.';

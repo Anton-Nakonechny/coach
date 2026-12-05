@@ -2,19 +2,16 @@
 // Mode shell (T06) + Documentos tab list/upload (T07) + Cola tab (T08). Plain
 // script (no modules) loaded after script.js: it reuses
 // script.js's top-level `function`/`let` bindings (API_URL, chatMessages,
-// spanishModeToggle, resetToSetup, setCoachRadio, activeSetup, GLYPH_LABELS, …)
+// LANGUAGES, lang(), t(), resetToSetup, setCoachRadio, activeSetup, GLYPH_LABELS, …)
 // and registers its own DOMContentLoaded listener, which runs after script.js's
 // handler has assigned the shared DOM variables (that handler is `async` and
 // yields at its first `await` right after those assignments).
 
-let noamConfig = null;      // {baseUrl, profileId[, scoped]}: GET /api/noam/config, or the account's own es profile on chat.html
+let noamConfig = null;      // {baseUrl, scoped, profiles: {<LANGUAGES key>: profileId}}: the legacy ids from GET /api/noam/config, or the account's own profiles on chat.html
 let noamProbe = null;       // in-flight probeNoamAvailability(), awaited by anything that needs noamConfig
 let noamProbeGeneration = 0; // bumped on signin/signout; a probe started under an older value drops its result
 let noamTabsEl = null;      // the Documentos/Cola tab bar, so a non-click switch (Cola's back arrow) can update it too
 let noamLastActiveTab = 'documentos'; // survives leaving 文 mode entirely (e.g. into a quiz) and coming back
-
-const NOAM_UNAVAILABLE_TOOLTIP = 'noam no está disponible';
-const NOAM_NO_PROFILE_TOOLTIP = 'sin perfil de español en noam';
 
 /**
  * fetch for a noam call. `scoped` calls hit noam's token-scoped /me routes and carry the
@@ -35,67 +32,110 @@ async function noamFetch(url, init = {}, { scoped = false } = {}) {
 // Whether this page reads/writes through the signed-in user's own noam profile.
 const noamScoped = () => !!(noamConfig && noamConfig.scoped);
 
-function documentsModeButton() {
-    const toggle = spanishModeToggle || document.getElementById('spanishModeToggle');
+// The active language's noam profile id (undefined when it has none).
+const noamProfileId = () => noamConfig && noamConfig.profiles[activeLanguage];
+
+function documentsModeButton(key) {
+    const toggle = languageModeToggle(key);
     return toggle ? toggle.querySelector('.mode-btn[data-mode="documents"]') : null;
 }
 
-function disableDocumentsMode(reason) {
-    const btn = documentsModeButton();
+// reasonKey names the line's own tooltip string (noamUnavailable / noamNoProfile).
+function disableDocumentsMode(key, reasonKey) {
+    const btn = documentsModeButton(key);
     if (btn) {
         btn.disabled = true;
-        btn.setAttribute('data-tooltip', reason);
+        btn.setAttribute('data-tooltip', LANGUAGES[key].strings[reasonKey]);
     }
     // A slow-but-failing probe can lose a race with the user clicking 文 first:
-    // spanishMode is already 'documents' by the time this runs. Route back to
+    // languageMode is already 'documents' by the time this runs. Route back to
     // 語 so the chip reflects a live mode instead of a disabled-and-active 文.
-    if (spanishMode === 'documents') setSpanishMode('language');
+    if (key === activeLanguage && languageMode === 'documents') setLanguageMode('language');
 }
 
-function enableDocumentsMode() {
-    const btn = documentsModeButton();
+function disableAllDocumentsModes(reasonKey) {
+    Object.keys(LANGUAGES).forEach(key => disableDocumentsMode(key, reasonKey));
+}
+
+function enableDocumentsMode(key) {
+    const btn = documentsModeButton(key);
     if (!btn) return;
     btn.disabled = false;
     btn.removeAttribute('title');
     btn.setAttribute('data-tooltip', GLYPH_LABELS['文']);
 }
 
-// Availability probe: never allowed to throw/reject past this function, and
-// never allowed to block 語/字 — it only ever flips the 文 button's own state.
+// chat.html shows a language line only to an account holding that line's noam profile
+// (studyLang and refLang both match). `present` maps LANGUAGES keys to profile ids;
+// null means "unknown" (noam unreachable, signed out), which shows every line rather
+// than locking the user out over an outage. index.html, the open admin page, never hides.
+function applyCoachVisibility(present) {
+    document.querySelectorAll('.language-line[data-language]').forEach(line => {
+        line.hidden = authRequired && !!present && !present[line.dataset.language];
+    });
+}
+
+// The signed-in account's profile id per LANGUAGES key, from noam's GET /me ({} on a
+// 404: noam knows no such user, so it has no profile). Throws on any other failure.
+async function fetchOwnProfiles(baseUrl) {
+    const meResp = await noamFetch(`${baseUrl}/me`, {}, { scoped: true });
+    if (meResp.status === 404) return {};
+    if (!meResp.ok) throw new Error(`HTTP ${meResp.status}`);
+    const me = await meResp.json();
+    const list = (me && me.profiles) || [];
+    const profiles = {};
+    Object.values(LANGUAGES).forEach(l => {
+        const profile = list.find(p => p.studyLang === l.noamLang && p.refLang === l.refLang);
+        if (profile) profiles[l.key] = profile.profileId;
+    });
+    return profiles;
+}
+
+// Availability probe: never allowed to throw/reject past this function, and never
+// allowed to block 語/字 — it only ever flips each line's 文 button and, on chat.html,
+// whether the line shows at all.
 // A sign-in or sign-out mid-probe supersedes it: its result belongs to the
 // previous account, so it is dropped rather than written over the new one's.
 async function probeNoamAvailability() {
     const generation = noamProbeGeneration;
     const superseded = () => generation !== noamProbeGeneration;
-    const disable = reason => { if (!superseded()) disableDocumentsMode(reason); };
+    const unavailable = () => {
+        if (superseded()) return;
+        disableAllDocumentsModes('noamUnavailable');
+        applyCoachVisibility(null);
+    };
     try {
         // chat.html reads the signed-in user's own noam data (token-scoped /me routes),
         // so the probe waits for the session; index.html stays anonymous.
         if (authRequired) await auth.ready();
         const configResp = await fetch(`${API_URL}/noam/config`);
-        if (!configResp.ok) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
+        if (!configResp.ok) { unavailable(); return; }
         const config = await configResp.json();
-        if (!config || !config.baseUrl) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
+        if (!config || !config.baseUrl) { unavailable(); return; }
 
+        let profiles = {};
         if (authRequired) {
-            const meResp = await noamFetch(`${config.baseUrl}/me`, {}, { scoped: true });
-            if (meResp.status === 404) { disable(NOAM_NO_PROFILE_TOOLTIP); return; }
-            if (!meResp.ok) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
-            const me = await meResp.json();
-            const profile = ((me && me.profiles) || []).find(p => p.studyLang === 'es');
-            if (!profile) { disable(NOAM_NO_PROFILE_TOOLTIP); return; }
+            profiles = await fetchOwnProfiles(config.baseUrl);
             if (superseded()) return;
-            noamConfig = { baseUrl: config.baseUrl, profileId: profile.profileId, scoped: true };
+            applyCoachVisibility(profiles);
         } else {
-            if (!config.profileId) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
-            noamConfig = config;
+            const legacy = config.profiles || {};
+            Object.values(LANGUAGES).forEach(l => { if (legacy[l.noamLang]) profiles[l.key] = legacy[l.noamLang]; });
         }
+        noamConfig = { baseUrl: config.baseUrl, profiles, scoped: authRequired };
 
-        const probeResp = await fetch(`${config.baseUrl}/documents?language=es`);
-        if (!probeResp.ok) { disable(NOAM_UNAVAILABLE_TOOLTIP); return; }
-        if (!superseded()) enableDocumentsMode();
+        await Promise.all(Object.values(LANGUAGES).map(async l => {
+            if (!profiles[l.key]) {
+                if (!superseded()) disableDocumentsMode(l.key, authRequired ? 'noamNoProfile' : 'noamUnavailable');
+                return;
+            }
+            const probeResp = await fetch(`${config.baseUrl}/documents?language=${l.noamLang}`).catch(() => null);
+            if (superseded()) return;
+            if (probeResp && probeResp.ok) enableDocumentsMode(l.key);
+            else disableDocumentsMode(l.key, 'noamUnavailable');
+        }));
     } catch {
-        disable(NOAM_UNAVAILABLE_TOOLTIP);
+        unavailable();
     }
 }
 
@@ -116,8 +156,8 @@ function enterNoamSetup() {
     panel.id = 'noamPanel';
     panel.className = 'noam-panel';
 
-    const docsTab = noamTabButton('Documentos', 'documentos', panel, tabs);
-    const queueTab = noamTabButton('Cola', 'cola', panel, tabs);
+    const docsTab = noamTabButton(t('documentsTab'), 'documentos', panel, tabs);
+    const queueTab = noamTabButton(t('queueTab'), 'cola', panel, tabs);
     tabs.appendChild(docsTab);
     tabs.appendChild(queueTab);
     shell.appendChild(tabs);
@@ -152,7 +192,6 @@ function switchNoamTab(tabId, panel) {
 // openStudyItems() is a stub here — T09 implements its body.
 
 const NOAM_MAX_FILE_SIZE = 32 * 1024 * 1024; // 33,554,432 bytes — mirrors noam's multipart limit (see T01)
-const NOAM_STATUS_LABELS = { UPLOADED: 'procesando', PARSED: 'procesando', EXTRACTED: 'listo', FAILED: 'fallido' };
 
 let noamDocuments = null;     // last fetched array of documents, or null before the first successful fetch
 let noamDocContent = null;    // the swappable content area inside the Documentos tab (list / empty / error state)
@@ -190,13 +229,13 @@ function renderDocumentosTab(panel) {
     const uploadBtn = document.createElement('button');
     uploadBtn.type = 'button';
     uploadBtn.className = 'topic-button';
-    uploadBtn.textContent = 'Subir documento';
+    uploadBtn.textContent = t('uploadDocument');
     uploadBtn.addEventListener('click', openUploadModal);
 
     const refreshBtn = document.createElement('button');
     refreshBtn.type = 'button';
     refreshBtn.className = 'topic-button';
-    refreshBtn.textContent = 'Actualizar';
+    refreshBtn.textContent = t('refresh');
     refreshBtn.addEventListener('click', () => fetchAndRenderDocuments());
 
     toolbar.appendChild(uploadBtn);
@@ -230,18 +269,18 @@ function renderDocumentosTab(panel) {
 // Every call takes a generation number so a slow response can never overwrite a newer one.
 async function fetchAndRenderDocuments({ silent = false } = {}) {
     if (!noamDocContent) return;
-    if (!silent) noamDocContent.innerHTML = '<p class="muted">Cargando documentos…</p>';
+    if (!silent) noamDocContent.innerHTML = `<p class="muted">${t('loadingDocuments')}</p>`;
     const seq = ++noamFetchSeq;
     // The 文 button starts out enabled, so the tab can be entered while the availability
     // probe is still in flight — wait for it rather than declaring noam down for good.
     await noamProbe;
     if (seq < noamFetchSeq) return;
     if (!noamConfig || !noamConfig.baseUrl) {
-        if (!silent) renderDocError('noam no está disponible.');
+        if (!silent) renderDocError(t('noamUnavailableError'));
         return;
     }
     try {
-        const resp = await fetch(`${noamConfig.baseUrl}/documents?language=es`);
+        const resp = await fetch(`${noamConfig.baseUrl}/documents?language=${lang().noamLang}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const docs = await resp.json();
         if (seq < noamFetchSeq) return;
@@ -259,11 +298,11 @@ function renderDocError(message) {
     const wrap = document.createElement('div');
     wrap.className = 'noam-error';
     const msg = document.createElement('p');
-    msg.textContent = message || 'No se pudieron cargar los documentos.';
+    msg.textContent = message || t('documentsLoadFailed');
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'topic-button';
-    retry.textContent = 'Reintentar';
+    retry.textContent = t('retry');
     retry.addEventListener('click', () => fetchAndRenderDocuments());
     wrap.appendChild(msg);
     wrap.appendChild(retry);
@@ -276,7 +315,7 @@ function renderDocGrid() {
     if (!noamDocuments || noamDocuments.length === 0) {
         const empty = document.createElement('p');
         empty.className = 'muted';
-        empty.textContent = 'Todavía no hay documentos en español. Sube uno para empezar.';
+        empty.textContent = t('noDocuments');
         noamDocContent.appendChild(empty);
         return;
     }
@@ -306,12 +345,12 @@ function buildDocRow(doc) {
 
     const title = document.createElement('span');
     title.className = 'noam-doc-title';
-    title.textContent = doc.title || '(sin título)';
+    title.textContent = doc.title || t('untitled');
 
     const chip = document.createElement('span');
     chip.className = 'noam-status-chip';
     chip.dataset.status = doc.status;
-    chip.textContent = NOAM_STATUS_LABELS[doc.status] || (doc.status || '').toLowerCase();
+    chip.textContent = t('docStatus')[doc.status] || (doc.status || '').toLowerCase();
 
     const date = document.createElement('span');
     date.className = 'noam-doc-date muted';
@@ -323,7 +362,7 @@ function buildDocRow(doc) {
 
     if (isExtracted) btn.addEventListener('click', () => openStudyItems(doc.id, doc.title));
 
-    const del = noamTrashButton('noam-doc-delete', 'Eliminar documento');
+    const del = noamTrashButton('noam-doc-delete', t('deleteDocument'));
     del.addEventListener('click', () => confirmDeleteDocument(doc, () => {
         // Drop the card at once, then let the regular (silent) refresh reconcile
         // against noam's own list — the same optimistic idiom as a fresh upload.
@@ -360,10 +399,10 @@ function noamTrashButton(className, label) {
 // `afterDelete` only ever runs once noam has actually answered 204.
 function confirmDeleteDocument(doc, afterDelete) {
     openConfirmModal({
-        title: 'Eliminar documento',
-        message: `¿Eliminar «${doc.title || '(sin título)'}»? Las palabras que ya has aprendido se conservan.`,
-        confirmLabel: 'Eliminar',
-        busyLabel: 'Eliminando…',
+        title: t('deleteDocument'),
+        message: t('deleteDocumentMessage', doc.title || t('untitled')),
+        confirmLabel: t('deleteLabel'),
+        busyLabel: t('deleteBusyLabel'),
         onConfirm: async () => {
             await deleteNoamDocument(doc.id);
             afterDelete();
@@ -377,11 +416,11 @@ function confirmDeleteDocument(doc, afterDelete) {
 // that last one is a routine outcome, which is why the caller keeps the modal up.
 async function deleteNoamDocument(documentId) {
     await noamProbe;
-    if (!noamConfig || !noamConfig.baseUrl) throw new Error('noam no está disponible.');
+    if (!noamConfig || !noamConfig.baseUrl) throw new Error(t('noamUnavailableError'));
     const resp = await fetch(`${noamConfig.baseUrl}/documents/${documentId}`, { method: 'DELETE' });
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || err.message || `Error al eliminar (HTTP ${resp.status})`);
+        throw new Error(err.error || err.message || t('deleteFailed', resp.status));
     }
 }
 
@@ -396,7 +435,7 @@ function docTime(doc) {
 function formatNoamDate(iso) {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso || '';
-    return d.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    return d.toLocaleDateString(lang().locale, { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
 // ── T09: Study-item list (triage a document's unknown words) ─────
@@ -427,19 +466,22 @@ function openStudyItems(documentId, title) {
     });
 }
 
-// Normalises noam's StudyItem shape into the {lexemeId, spanish, english} triple
-// the row renderer, the marks flush and the 字 quiz hand-off all share.
+// Normalises noam's StudyItem shape into the {lexemeId, term, gloss} triple (term in the
+// language studied, gloss in the reference one) the row renderer, the marks flush and
+// the 字 quiz hand-off all share — the item shape /api/<language>/words/seed takes.
+const toStudyItem = it => ({ lexemeId: it.lexeme.id, term: it.lexeme.displayText, gloss: it.translation });
+
 async function fetchDocumentStudyItems(documentId, offset) {
     await noamProbe;
-    if (!noamConfig || !noamConfig.baseUrl) throw new Error('noam no está disponible.');
+    if (!noamConfig || !noamConfig.baseUrl) throw new Error(t('noamUnavailableError'));
     const path = noamScoped() ? `/me/documents/${documentId}/study-items` : `/documents/${documentId}/study-items`;
     const url = `${noamConfig.baseUrl}${path}` +
-        `?profileId=${noamConfig.profileId}&limit=${NOAM_STUDY_LIMIT}&offset=${offset}`;
+        `?profileId=${noamProfileId()}&limit=${NOAM_STUDY_LIMIT}&offset=${offset}`;
     const resp = await noamFetch(url, {}, { scoped: noamScoped() });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const items = Array.isArray(data.items) ? data.items : [];
-    return items.map(it => ({ lexemeId: it.lexeme.id, spanish: it.lexeme.displayText, english: it.translation }));
+    return items.map(toStudyItem);
 }
 
 function renderNoamItemList(panel, { title, onBack, onDelete, loadPage, paging, emptyMessage }) {
@@ -447,7 +489,10 @@ function renderNoamItemList(panel, { title, onBack, onDelete, loadPage, paging, 
     noamStudyEntries = new Map();
     noamStudyState = {
         loadPage, offset: 0, exhausted: false, loading: false, paging: !!paging,
-        emptyMessage: emptyMessage || 'No hay palabras nuevas.',
+        emptyMessage: emptyMessage || t('noNewWords'),
+        // Marks are flushed under the language they were made in, even when the flush
+        // runs after another line has been put in front.
+        language: lang().noamLang,
     };
 
     const header = document.createElement('div');
@@ -455,7 +500,7 @@ function renderNoamItemList(panel, { title, onBack, onDelete, loadPage, paging, 
     const backBtn = document.createElement('button');
     backBtn.type = 'button';
     backBtn.className = 'icon-button noam-study-back';
-    backBtn.setAttribute('aria-label', 'Volver');
+    backBtn.setAttribute('aria-label', t('back'));
     backBtn.textContent = '←';
     backBtn.addEventListener('click', onBack);
     const heading = document.createElement('h3');
@@ -467,7 +512,7 @@ function renderNoamItemList(panel, { title, onBack, onDelete, loadPage, paging, 
     // panel, so it reads as acting on the name beside it. Omitted entirely for the Cola
     // tab, whose list is the profile's queue and has no document to delete.
     if (onDelete) {
-        const del = noamTrashButton('noam-study-delete', 'Eliminar documento');
+        const del = noamTrashButton('noam-study-delete', t('deleteDocument'));
         del.addEventListener('click', onDelete);
         header.appendChild(del);
     }
@@ -477,7 +522,7 @@ function renderNoamItemList(panel, { title, onBack, onDelete, loadPage, paging, 
     const selectAllBtn = document.createElement('button');
     selectAllBtn.type = 'button';
     selectAllBtn.className = 'topic-button';
-    selectAllBtn.textContent = 'Seleccionar todo';
+    selectAllBtn.textContent = t('selectAll');
     // A one-shot "check every untriaged row" action rather than a synced tri-state
     // checkbox — simpler, and marked rows are deliberately left alone so a mark
     // decision already made isn't silently overridden.
@@ -500,7 +545,7 @@ function renderNoamItemList(panel, { title, onBack, onDelete, loadPage, paging, 
     const proceedBtn = document.createElement('button');
     proceedBtn.type = 'button';
     proceedBtn.className = 'topic-button noam-study-proceed';
-    proceedBtn.textContent = 'Continuar';
+    proceedBtn.textContent = t('proceed');
     proceedBtn.addEventListener('click', () => proceedStudyItems(proceedBtn, errorEl, list));
 
     panel.appendChild(header);
@@ -528,7 +573,7 @@ async function loadNextStudyPage(list) {
     const state = noamStudyState;
     if (!state || state.loading || state.exhausted) return;
     state.loading = true;
-    if (state.offset === 0) list.innerHTML = '<p class="muted">Cargando palabras…</p>';
+    if (state.offset === 0) list.innerHTML = `<p class="muted">${t('loadingWords')}</p>`;
     try {
         // Both item sources are derived from the very lexeme states a tab switch
         // may have just flushed in the background, and that POST detours through
@@ -554,12 +599,12 @@ async function loadNextStudyPage(list) {
         const wrap = document.createElement('div');
         wrap.className = 'noam-error';
         const msg = document.createElement('p');
-        msg.textContent = err.message ? humanizeNoamError(err) : 'No se pudieron cargar las palabras.';
+        msg.textContent = err.message ? humanizeNoamError(err) : t('wordsLoadFailed');
         const retry = document.createElement('button');
         retry.type = 'button';
         retry.className = 'topic-button';
         retry.addEventListener('click', () => { wrap.remove(); state.exhausted = false; loadNextStudyPage(list); });
-        retry.textContent = 'Reintentar';
+        retry.textContent = t('retry');
         wrap.appendChild(msg);
         wrap.appendChild(retry);
         list.appendChild(wrap);
@@ -577,7 +622,7 @@ function updateStudyEmptyState(list) {
     if (noamStudyEntries.size === 0) {
         const empty = document.createElement('p');
         empty.className = 'muted noam-study-empty';
-        empty.textContent = (noamStudyState && noamStudyState.emptyMessage) || 'No hay palabras nuevas.';
+        empty.textContent = (noamStudyState && noamStudyState.emptyMessage) || t('noNewWords');
         list.appendChild(empty);
     }
 }
@@ -589,25 +634,25 @@ function addStudyRow(list, item) {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.className = 'noam-study-check';
-    checkbox.setAttribute('aria-label', `Estudiar ${item.spanish}`);
+    checkbox.setAttribute('aria-label', t('studyWord', item.term));
 
-    const spanish = document.createElement('span');
-    spanish.className = 'noam-study-spanish';
-    spanish.textContent = item.spanish;
+    const term = document.createElement('span');
+    term.className = 'noam-study-spanish';
+    term.textContent = item.term;
 
-    const english = document.createElement('span');
-    english.className = 'word-english';
-    english.textContent = item.english;
+    const gloss = document.createElement('span');
+    gloss.className = 'word-english';
+    gloss.textContent = item.gloss;
 
     const knownBtn = document.createElement('button');
     knownBtn.type = 'button';
     knownBtn.className = 'topic-button noam-mark-btn noam-mark-known';
-    knownBtn.textContent = 'conocida';
+    knownBtn.textContent = t('markKnown');
 
     const ignoreBtn = document.createElement('button');
     ignoreBtn.type = 'button';
     ignoreBtn.className = 'topic-button noam-mark-btn noam-mark-ignore';
-    ignoreBtn.textContent = 'ignorar';
+    ignoreBtn.textContent = t('markIgnored');
 
     const entry = { item, checked: false, mark: null, rowEl: row, checkboxEl: checkbox, knownBtn, ignoreBtn };
 
@@ -621,8 +666,8 @@ function addStudyRow(list, item) {
     ignoreBtn.addEventListener('click', () => setStudyMark(entry, entry.mark === 'IGNORED' ? null : 'IGNORED'));
 
     row.appendChild(checkbox);
-    row.appendChild(spanish);
-    row.appendChild(english);
+    row.appendChild(term);
+    row.appendChild(gloss);
     row.appendChild(knownBtn);
     row.appendChild(ignoreBtn);
     list.appendChild(row);
@@ -654,9 +699,10 @@ async function proceedStudyItems(proceedBtn, errorEl, list) {
     if (known.length === 0 && ignored.length === 0 && checkedItems.length === 0) return;
 
     proceedBtn.disabled = true;
+    const language = noamStudyState.language;
     try {
-        if (known.length > 0) await postNoamLexemeStates(known, 'KNOWN');
-        if (ignored.length > 0) await postNoamLexemeStates(ignored, 'IGNORED');
+        if (known.length > 0) await postNoamLexemeStates(known, 'KNOWN', language);
+        if (ignored.length > 0) await postNoamLexemeStates(ignored, 'IGNORED', language);
     } catch (err) {
         showStudyListError(errorEl, humanizeNoamError(err),
             () => proceedStudyItems(proceedBtn, errorEl, list));
@@ -682,13 +728,13 @@ async function proceedStudyItems(proceedBtn, errorEl, list) {
         return;
     }
 
-    // /seed 400s the whole batch on a blank english, so untranslated items are
+    // /seed 400s the whole batch on a blank gloss, so untranslated items are
     // dropped before the request goes out. When that leaves nothing, say so here —
     // startWordQuizFromNoam has no error slot to report into and would just return,
     // leaving Continuar looking dead with the selection still checked.
-    const translated = checkedItems.filter(it => it.english && it.english.trim());
+    const translated = checkedItems.filter(it => it.gloss && it.gloss.trim());
     if (translated.length === 0) {
-        showStudyListError(errorEl, 'Las palabras seleccionadas no tienen traducción — elige otras.');
+        showStudyListError(errorEl, t('noTranslation'));
         return;
     }
 
@@ -717,9 +763,10 @@ function pendingStudyMarks() {
 function flushStudyMarksInBackground() {
     if (!noamStudyEntries) return;
     const { known, ignored } = pendingStudyMarks();
+    const language = noamStudyState && noamStudyState.language;
     const sent = [];
-    if (known.length > 0) sent.push(postNoamLexemeStates(known, 'KNOWN'));
-    if (ignored.length > 0) sent.push(postNoamLexemeStates(ignored, 'IGNORED'));
+    if (known.length > 0) sent.push(postNoamLexemeStates(known, 'KNOWN', language));
+    if (ignored.length > 0) sent.push(postNoamLexemeStates(ignored, 'IGNORED', language));
     // Chained onto the flush before it rather than replacing it: a list rendered
     // since that flush has no marks of its own, so its sent[] is empty and settles
     // at once — a read waiting only on that would stop waiting for a POST still on
@@ -730,15 +777,16 @@ function flushStudyMarksInBackground() {
     noamStudyState = null;
 }
 
-async function postNoamLexemeStates(lexemeIds, state) {
+// `language` is the studyLang code (es/en) the server picks the noam profile by.
+async function postNoamLexemeStates(lexemeIds, state, language = lang().noamLang) {
     const resp = await apiFetch('/noam/lexeme-states', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lexemeIds, state }),
+        body: JSON.stringify({ lexemeIds, state, language }),
     });
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
-        throw new Error(err.message || `Error al guardar (HTTP ${resp.status})`);
+        throw new Error(err.message || t('saveFailed', resp.status));
     }
 }
 
@@ -755,7 +803,7 @@ function showStudyListError(errorEl, message, onRetry) {
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'topic-button';
-    retry.textContent = 'Reintentar';
+    retry.textContent = t('retry');
     retry.addEventListener('click', onRetry);
     errorEl.appendChild(retry);
 }
@@ -768,56 +816,58 @@ function showStudyListError(errorEl, message, onRetry) {
 
 function renderColaTab(panel) {
     renderNoamItemList(panel, {
-        title: 'Cola',
+        title: t('queueTab'),
         onBack: () => switchNoamTab('documentos', panel),
         paging: false,
         loadPage: fetchQueueStudyItems,
-        emptyMessage: 'No hay palabras pendientes.',
+        emptyMessage: t('noDueWords'),
     });
 }
 
 // Normalises noam's study-queue entry ({lexeme, state, translation}) into the
-// same {lexemeId, spanish, english} triple fetchDocumentStudyItems produces.
+// same {lexemeId, term, gloss} triple fetchDocumentStudyItems produces.
 async function fetchQueueStudyItems() {
     await noamProbe;
-    if (!noamConfig || !noamConfig.baseUrl) throw new Error('noam no está disponible.');
+    if (!noamConfig || !noamConfig.baseUrl) throw new Error(t('noamUnavailableError'));
     const path = noamScoped() ? '/me/profiles' : '/profiles';
-    const url = `${noamConfig.baseUrl}${path}/${noamConfig.profileId}/study-queue?limit=${NOAM_STUDY_LIMIT}`;
+    const url = `${noamConfig.baseUrl}${path}/${noamProfileId()}/study-queue?limit=${NOAM_STUDY_LIMIT}`;
     const resp = await noamFetch(url, {}, { scoped: noamScoped() });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const items = Array.isArray(data) ? data : [];
-    return items.map(it => ({ lexemeId: it.lexeme.id, spanish: it.lexeme.displayText, english: it.translation }));
+    return items.map(toStudyItem);
 }
 
 // ── T10: seed the 字 quiz from the noam study-item selection ──────
-// Mints a set via /seed (no LLM call) from the checked {lexemeId, spanish, english}
+// Mints a set via /seed (no LLM call) from the checked {lexemeId, term, gloss}
 // triples, then hands off to the same buildWordCheck/checkWords the hand-typed 字
-// quiz uses — a 文-sourced set is indistinguishable in the DOM.
+// quiz uses — a 文-sourced set is indistinguishable in the DOM. The quiz prompts with
+// the gloss (`prompt`) and expects the term (`answer`).
 
-// Map<responseSpanish, {lexemeId, spanish, english}[]> for the active 文-sourced set,
+// Map<responseAnswer, {lexemeId, term, gloss}[]> for the active 文-sourced set,
 // or null when the open 字 quiz (if any) was hand-typed/LLM-translated. A multimap,
-// not a single-valued map: two different lexemes can share a spanish surface form
+// not a single-valued map: two different lexemes can share a surface form
 // (vino, como, bajo, sobre — real Spanish homographs), so a plain Map keyed by
-// spanish would let one overwrite the other's cache entry. Consulted (and drained
+// term would let one overwrite the other's cache entry. Consulted (and drained
 // per-lookup via shift()) by the patched retryMissedInWords below, and cleared by
-// the patched setSpanishMode.
+// the patched setLanguageMode.
 let noamWordSource = null;
 
 async function startWordQuizFromNoam(items) {
-    // /seed rejects the whole batch if any item has a blank english (noam study
+    // /seed rejects the whole batch if any item has a blank gloss (noam study
     // items can be untranslated), and by the time that happens the checked
     // selection is already gone from the study list — so drop those items here,
     // before the request goes out, instead of losing the whole selection to a 400.
-    items = (items || []).filter(it => it.english && it.english.trim());
+    items = (items || []).filter(it => it.gloss && it.gloss.trim());
     if (items.length === 0) return;
     chatInput.disabled = true;
     sendButton.disabled = true;
     attachButton.disabled = true;
     // The 語/字/文 glyphs aren't composer controls, but a click here would run
-    // selectSpanishMode synchronously and then get stomped when this fetch resolves
-    // (setSpanishMode('words') + resetToSetup()) — so disable them for the duration too.
-    const glyphButtons = spanishModeToggle ? [...spanishModeToggle.querySelectorAll('.mode-btn')] : [];
+    // selectLanguageMode synchronously and then get stomped when this fetch resolves
+    // (setLanguageMode('words') + resetToSetup()) — so disable them (every line's) for
+    // the duration too.
+    const glyphButtons = [...document.querySelectorAll('.language-mode-toggle .mode-btn')];
     glyphButtons.forEach(b => { b.disabled = true; });
 
     const loadingMessage = createLoadingMessage();
@@ -825,7 +875,7 @@ async function startWordQuizFromNoam(items) {
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
     try {
-        const resp = await apiFetch('/spanish/words/seed', {
+        const resp = await apiFetch(`/${lang().key}/words/seed`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ items }),
@@ -837,7 +887,7 @@ async function startWordQuizFromNoam(items) {
         // 字 so the quiz looks and behaves like a normal one: without this, clicking 字
         // while this quiz is showing would treat it as a fresh mode switch instead of a
         // no-op and blow the quiz away into the paste-words screen.
-        setSpanishMode('words');
+        setLanguageMode('words');
         resetToSetup();
         activeSetup = null;
         cacheNoamWordSource(items, data.items);
@@ -854,42 +904,42 @@ async function startWordQuizFromNoam(items) {
 }
 
 // Mirrors Text.stripEdges (coach-core): trims leading/trailing non-letter characters
-// so a request's spanish matches the /seed response's edge-stripped value.
+// so a request's term matches the /seed response's edge-stripped answer.
 function stripEdges(s) {
     return s.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
 }
 
-// The /seed response edge-strips each spanish value (Text.stripEdges), so it can
-// differ from the raw noam displayText sent in. Key the cache by the RESPONSE's
-// spanish — that's also what /check later echoes back in results[].spanish — and
-// recover the matching lexemeId via the (locally edge-stripped) request spanish.
-// Keying by spanish rather than english matters: two study items routinely share an
-// english gloss (saber/conocer → "to know"), and a plain Map keyed by english would
+// The /seed response edge-strips each answer (Text.stripEdges), so it can differ from
+// the raw noam displayText sent in as the term. Key the cache by the RESPONSE's
+// answer — that's also what /check later echoes back in results[].answer — and
+// recover the matching lexemeId via the (locally edge-stripped) request term.
+// Keying by term rather than gloss matters: two study items routinely share a
+// gloss (saber/conocer → "to know"), and a plain Map keyed by gloss would
 // collapse them, silently reporting both duplicate-gloss words' grades to one lexeme.
-// Both bySpanish and noamWordSource are multimaps (arrays per key), not single-valued
-// Maps: two lexemes can also share the same SPANISH surface form (homographs), and a
+// Both byTerm and noamWordSource are multimaps (arrays per key), not single-valued
+// Maps: two lexemes can also share the same surface form (homographs), and a
 // plain Map.set would let the second overwrite the first here too. Within one such
-// key, position cannot be used to pair request to response: SpanishWordController.seed
+// key, position cannot be used to pair request to response: the /seed controller
 // shuffles the pairs before responding, so the two are same-length but NOT same-order.
-// English is what separates homograph twins ("wine" vs "he came" for vino) and /seed
-// echoes it back untouched, so match on it and fall back to the oldest queued entry
-// when it doesn't resolve — a wrong pairing here would report one lexeme's SRS grade
-// to the other on the next re-seeded pass.
+// The gloss is what separates homograph twins ("wine" vs "he came" for vino) and /seed
+// echoes it back untouched as the prompt, so match on it and fall back to the oldest
+// queued entry when it doesn't resolve — a wrong pairing here would report one
+// lexeme's SRS grade to the other on the next re-seeded pass.
 function cacheNoamWordSource(requestItems, responseItems) {
-    const bySpanish = new Map();
+    const byTerm = new Map();
     requestItems.forEach(it => {
-        const key = stripEdges(it.spanish);
-        if (!bySpanish.has(key)) bySpanish.set(key, []);
-        bySpanish.get(key).push(it);
+        const key = stripEdges(it.term);
+        if (!byTerm.has(key)) byTerm.set(key, []);
+        byTerm.get(key).push(it);
     });
     noamWordSource = new Map();
     responseItems.forEach(respItem => {
-        const queue = bySpanish.get(respItem.spanish);
+        const queue = byTerm.get(respItem.answer);
         if (!queue || queue.length === 0) return;
-        const match = queue.findIndex(it => it.english === respItem.english);
+        const match = queue.findIndex(it => it.gloss === respItem.prompt);
         const [src] = queue.splice(match >= 0 ? match : 0, 1);
-        if (!noamWordSource.has(respItem.spanish)) noamWordSource.set(respItem.spanish, []);
-        noamWordSource.get(respItem.spanish).push({ lexemeId: src.lexemeId, spanish: respItem.spanish, english: respItem.english });
+        if (!noamWordSource.has(respItem.answer)) noamWordSource.set(respItem.answer, []);
+        noamWordSource.get(respItem.answer).push({ lexemeId: src.lexemeId, term: respItem.answer, gloss: respItem.prompt });
     });
 }
 
@@ -907,8 +957,8 @@ retryMissedInWords = function (words) {
         // different queued lexemeId instead of both resolving to the same one.
         const items = words.map(w => { const q = noamWordSource.get(w); return q && q.shift(); }).filter(Boolean);
         if (items.length === words.length) {
-            setCoachRadio('spanish');
-            setSpanishMode('words');
+            setCoachRadio(activeLanguage);
+            setLanguageMode('words');
             startWordQuizFromNoam(items);
             return;
         }
@@ -917,8 +967,8 @@ retryMissedInWords = function (words) {
 };
 
 // Hook #2: clear on leaving 字 mode entirely (→ 語 or 文). Guard on `mode !== 'words'`
-// rather than clearing unconditionally: selectSpanishMode (script.js) always calls
-// setSpanishMode('words') itself, synchronously, right before dispatching to
+// rather than clearing unconditionally: selectLanguageMode (script.js) always calls
+// setLanguageMode('words') itself, synchronously, right before dispatching to
 // retryMissedInWords whenever pendingMissedWords is still set and the glyph is
 // re-clicked while already on 字 — an unconditional clear here would wipe the cache
 // out from under that very call, before Hook #1 ever gets to read it (caught by hand:
@@ -929,15 +979,15 @@ retryMissedInWords = function (words) {
 // The optional opts.preserveNoamSource escape hatch exists for exactly one caller:
 // practiceMissed's "Practicar ... 語" detour (script.js), which sends the SAME missed
 // words into a 語 sentence-practice conversation the user is expected to return from.
-// Without it, openConversation's unconditional setSpanishMode('language') would wipe
+// Without it, openConversation's unconditional setLanguageMode('language') would wipe
 // the cache before the round trip even completes, so the later 字 click could never
 // report back to noam even though the words never actually changed. Every other
 // caller (sidebar history clicks, the 文-unavailable fallback, etc.) omits opts and
 // keeps clearing as before — only this one flow claims the words are still live.
-const setSpanishModeBase = setSpanishMode;
-setSpanishMode = function (mode, opts) {
+const setLanguageModeBase = setLanguageMode;
+setLanguageMode = function (mode, opts) {
     if (mode !== 'words' && !(opts && opts.preserveNoamSource)) noamWordSource = null;
-    setSpanishModeBase(mode);
+    setLanguageModeBase(mode, opts);
 };
 
 // Hook #3: translateWords is the sole entry point for an LLM-backed 字 quiz — the
@@ -956,32 +1006,33 @@ translateWords = function (words) {
 // vocabulary should get drilled through a chosen grammar structure, so this inserts
 // a topic pick between the results screen and the sentence-practice chat.
 
-// Renders the shared Spanish topic grid (same fetch/cache/render enterSpanishSetup
+// Renders the active language's topic grid (same fetch/cache/render enterLanguageSetup
 // uses) into the chat pane, with a short explainer above it. Picking a topic starts
 // the practice immediately — no separate confirm button.
 async function chooseTopicThenPractice(words) {
     // Load the topics BEFORE handing over to enterTopicSetup, which clears the pane
     // up front and calls startNewChat() if its own fetch fails — that would take the
     // graded-results screen (and pendingMissedWords with it) down on a transient
-    // /coaches/spanish/topics error, and those results are the only way back to the
+    // /coaches/<language>/topics error, and those results are the only way back to the
     // words just graded. Fetching here leaves the results untouched on failure, and
     // passing the list as `cached` means enterTopicSetup's failure branch can't run.
-    let topics = spanishTopics;
+    const key = activeLanguage;
+    let topics = languageTopics[key];
     if (!topics) {
         try {
-            topics = await fetchTopics('/coaches/spanish/topics');
+            topics = await fetchTopics(`/coaches/${key}/topics`);
         } catch (e) {
             addError(e);
             return;
         }
-        spanishTopics = topics;
+        languageTopics[key] = topics;
     }
 
     // This grid IS the 語 screen, so paint the glyph now rather than leaving it on 字
     // until openConversation flips it once a topic is picked. preserveNoamSource
     // because Hook #2 would otherwise clear the very cache this detour exists to
     // carry into 語 and back.
-    setSpanishMode('language', { preserveNoamSource: true });
+    setLanguageMode('language', { preserveNoamSource: true });
     // Nothing is selected on this grid, but selectedTopic can still hold a pick from
     // an earlier 語 setup — resetToSetup() (enterTopicSetup's teardown) only clears
     // pixels, not dispatch state. Left set, a typed message would sail past
@@ -992,13 +1043,12 @@ async function chooseTopicThenPractice(words) {
     selectedTopic = null;
 
     await enterTopicSetup({
-        welcome: `Elige un tema para practicar las palabras falladas en modo ` +
-            `<span data-tooltip="${GLYPH_LABELS['語']}">語</span>.`,
-        setupName: 'spanish',
-        endpoint: '/coaches/spanish/topics',
+        welcome: t('pickTopicForMissed', `<span data-tooltip="${GLYPH_LABELS['語']}">語</span>`),
+        setupName: 'language',
+        endpoint: `/coaches/${key}/topics`,
         gridId: 'topicGrid',
         cached: topics,
-        render: renderSpanishTopicSections,
+        render: renderLanguageTopicSections,
         // preserveNoamSource: startCoachChat's openConversation call would otherwise
         // clear noamWordSource (Hook #2 below) the moment the practice chat opens,
         // the same loss practiceMissed's own preserveNoamSource already guards
@@ -1007,13 +1057,13 @@ async function chooseTopicThenPractice(words) {
             message: words.join(', '),
             model: currentModel,
             effort: currentEffort,
-            coachType: 'spanish',
+            coachType: LANGUAGES[key].slug,
             topic,
         }, 'Failed to start practice', { preserveNoamSource: true },
         // On failure, land back on this same topic grid rather than startCoachChat's
         // default startNewChat() — that clears pendingMissedWords via resetSetupState,
         // and by this point enterTopicSetup has already replaced the graded-results
-        // screen, so there'd be no way back to the missed words at all. spanishTopics
+        // screen, so there'd be no way back to the missed words at all. languageTopics
         // is cached by now, so this redraw doesn't refetch.
         () => {
             pendingMissedWords = words;
@@ -1022,16 +1072,16 @@ async function chooseTopicThenPractice(words) {
     });
 }
 
-// Set only for the duration of one selectSpanishMode dispatch — see Hook #5.
+// Set only for the duration of one selectLanguageMode dispatch — see Hook #5.
 let noamHandoff = null;
 
 // Hook #4: practiceMissed is the one function both the results screen's "語" button
-// and the glyph-toggle shortcut (selectSpanishMode) call to enter 語 — wrapping it
+// and the glyph-toggle shortcut (selectLanguageMode) call to enter 語 — wrapping it
 // once here routes both through the topic screen whenever the missed words came
 // from noam, instead of patching each call site separately.
 //
-// The two callers disagree about ordering, hence noamHandoff: selectSpanishMode
-// paints the mode (setSpanishMode → Hook #2 → noamWordSource = null) *before*
+// The two callers disagree about ordering, hence noamHandoff: selectLanguageMode
+// paints the mode (setLanguageMode → Hook #2 → noamWordSource = null) *before*
 // dispatching here, so the glyph route arrives with the provenance already erased
 // while the results-button route still has it. Hook #5 snapshots it across that
 // paint and this restores it, because the words really are still noam's. A
@@ -1048,15 +1098,15 @@ practiceMissed = function (words) {
     practiceMissedTopicless(words);
 };
 
-// Hook #5: carry noamWordSource across selectSpanishMode's paint-then-dispatch, for
+// Hook #5: carry noamWordSource across selectLanguageMode's paint-then-dispatch, for
 // Hook #4 above. Scoped to that one synchronous dispatch and cleared in a finally,
 // so no later event can resurrect a provenance that legitimately went away — the
 // reason this is a snapshot rather than a weaker clear in Hook #2.
-const selectSpanishModeBase = selectSpanishMode;
-selectSpanishMode = function (mode) {
+const selectLanguageModeBase = selectLanguageMode;
+selectLanguageMode = function (mode, key) {
     noamHandoff = noamWordSource;
     try {
-        selectSpanishModeBase(mode);
+        selectLanguageModeBase(mode, key);
     } finally {
         noamHandoff = null;
     }
@@ -1075,7 +1125,7 @@ function setupNoamDropZone(gridHost) {
     overlay.className = 'drop-overlay';
     overlay.hidden = true;
     overlay.setAttribute('aria-hidden', 'true');
-    overlay.innerHTML = '<span>⬇ Suelta el archivo para subirlo</span><span class="drop-hint">.txt · .pdf · .epub · .html</span>';
+    overlay.innerHTML = `<span>⬇ ${t('dropToUpload')}</span><span class="drop-hint">.txt · .pdf · .epub · .html</span>`;
     gridHost.appendChild(overlay);
 
     const show = () => { gridHost.classList.add('drag-over'); overlay.hidden = false; };
@@ -1128,7 +1178,7 @@ function showNoamInlineError(message, onRetry) {
         const retry = document.createElement('button');
         retry.type = 'button';
         retry.className = 'topic-button';
-        retry.textContent = 'Reintentar subida';
+        retry.textContent = t('retryUpload');
         retry.addEventListener('click', onRetry);
         el.appendChild(retry);
     }
@@ -1147,25 +1197,25 @@ function clearNoamInlineError() {
 // at the bottom of T07's task file).
 async function performNoamUpload(file, title, { onError } = {}) {
     if (file.size > NOAM_MAX_FILE_SIZE) {
-        onError && onError('El archivo supera el límite de 32 MB.');
+        onError && onError(t('fileTooLarge'));
         return false;
     }
     // Same reason fetchAndRenderDocuments waits: a file can be dropped or submitted right
     // after entering 文 mode, while the availability probe is still resolving.
     await noamProbe;
     if (!noamConfig || !noamConfig.baseUrl) {
-        onError && onError('noam no está disponible.');
+        onError && onError(t('noamUnavailableError'));
         return false;
     }
     try {
         const form = new FormData();
         form.append('file', file, file.name);
-        form.append('language', 'es');
+        form.append('language', lang().noamLang);
         if (title) form.append('title', title);
         const resp = await fetch(`${noamConfig.baseUrl}/documents`, { method: 'POST', body: form });
         if (!resp.ok) {
             const err = await resp.json().catch(() => ({}));
-            throw new Error(err.error || err.message || `Error al subir (HTTP ${resp.status})`);
+            throw new Error(err.error || err.message || t('uploadFailed', resp.status));
         }
         const job = await resp.json();
         addOptimisticDocument(job, title || stripExtension(file.name));
@@ -1179,8 +1229,8 @@ async function performNoamUpload(file, title, { onError } = {}) {
 
 function humanizeNoamError(error) {
     const raw = error?.message || String(error);
-    if (raw === 'Failed to fetch') return 'No se pudo conectar con noam. Comprueba tu conexión e inténtalo de nuevo.';
-    if (/^HTTP \d+$/.test(raw)) return `noam devolvió un error (${raw}).`;
+    if (raw === 'Failed to fetch') return t('noamUnreachable');
+    if (/^HTTP \d+$/.test(raw)) return t('noamHttpError', raw);
     return raw;
 }
 
@@ -1190,8 +1240,8 @@ function addOptimisticDocument(job, title) {
     if (!job || !job.documentId) return;
     const optimistic = {
         id: job.documentId,
-        title: title || '(sin título)',
-        language: 'es',
+        title: title || t('untitled'),
+        language: lang().noamLang,
         status: 'UPLOADED',
         createdAt: new Date().toISOString(),
     };
@@ -1234,7 +1284,7 @@ function openConfirmModal({ title, message, confirmLabel, busyLabel, onConfirm }
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'icon-button noam-modal-close';
-    closeBtn.setAttribute('aria-label', 'Cerrar');
+    closeBtn.setAttribute('aria-label', t('close'));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', closeConfirmModal);
     header.appendChild(heading);
@@ -1253,7 +1303,7 @@ function openConfirmModal({ title, message, confirmLabel, busyLabel, onConfirm }
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'topic-button';
-    cancelBtn.textContent = 'Cancelar';
+    cancelBtn.textContent = t('cancel');
     cancelBtn.addEventListener('click', closeConfirmModal);
     const confirmBtn = document.createElement('button');
     confirmBtn.type = 'button';
@@ -1333,11 +1383,11 @@ function openUploadModal() {
     header.className = 'noam-modal-header';
     const heading = document.createElement('h3');
     heading.id = 'noamUploadTitle';
-    heading.textContent = 'Subir documento';
+    heading.textContent = t('uploadDocument');
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'icon-button noam-modal-close';
-    closeBtn.setAttribute('aria-label', 'Cerrar');
+    closeBtn.setAttribute('aria-label', t('close'));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', closeUploadModal);
     header.appendChild(heading);
@@ -1345,7 +1395,7 @@ function openUploadModal() {
 
     const fileLabel = document.createElement('label');
     fileLabel.className = 'noam-modal-field';
-    fileLabel.textContent = 'Archivo';
+    fileLabel.textContent = t('fileLabel');
     const fileInputEl = document.createElement('input');
     fileInputEl.type = 'file';
     fileInputEl.accept = '.txt,.pdf,.epub,.html,.htm';
@@ -1353,10 +1403,10 @@ function openUploadModal() {
 
     const titleLabel = document.createElement('label');
     titleLabel.className = 'noam-modal-field';
-    titleLabel.textContent = 'Título (opcional)';
+    titleLabel.textContent = t('titleLabel');
     const titleInputEl = document.createElement('input');
     titleInputEl.type = 'text';
-    titleInputEl.placeholder = 'Título del documento';
+    titleInputEl.placeholder = t('titlePlaceholder');
     titleLabel.appendChild(titleInputEl);
 
     const errorEl = document.createElement('p');
@@ -1368,12 +1418,12 @@ function openUploadModal() {
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'topic-button';
-    cancelBtn.textContent = 'Cancelar';
+    cancelBtn.textContent = t('cancel');
     cancelBtn.addEventListener('click', closeUploadModal);
     const submitBtn = document.createElement('button');
     submitBtn.type = 'button';
     submitBtn.className = 'topic-button';
-    submitBtn.textContent = 'Subir';
+    submitBtn.textContent = t('upload');
     submitBtn.addEventListener('click', () => submitUploadModal(fileInputEl, titleInputEl, errorEl, submitBtn));
     actions.appendChild(cancelBtn);
     actions.appendChild(submitBtn);
@@ -1394,7 +1444,7 @@ function openUploadModal() {
 async function submitUploadModal(fileInputEl, titleInputEl, errorEl, submitBtn) {
     const file = fileInputEl.files[0];
     if (!file) {
-        errorEl.textContent = 'Elige un archivo primero.';
+        errorEl.textContent = t('pickFile');
         errorEl.hidden = false;
         return;
     }
@@ -1405,14 +1455,14 @@ async function submitUploadModal(fileInputEl, titleInputEl, errorEl, submitBtn) 
     // closeUploadModal() dismiss the *second* modal along with its fresh file selection.
     noamUploadInFlight = true;
     setUploadModalBusy(true);
-    submitBtn.textContent = 'Subiendo…';
+    submitBtn.textContent = t('uploading');
     // On failure the file input is left untouched, so its selection survives for a retry.
     const ok = await performNoamUpload(file, titleInputEl.value.trim(), {
         onError: (msg) => { errorEl.textContent = msg; errorEl.hidden = false; },
     });
     noamUploadInFlight = false;
     setUploadModalBusy(false);
-    submitBtn.textContent = 'Subir';
+    submitBtn.textContent = t('upload');
     if (ok) closeUploadModal();
 }
 
@@ -1439,20 +1489,21 @@ document.addEventListener('DOMContentLoaded', () => {
     // so an early 文 click doesn't read a not-yet-assigned noamConfig. The extra
     // .catch is a belt-and-braces guard against an uncaught rejection ever reaching
     // the page (e.g. from a future edit to probeNoamAvailability's body).
-    noamProbe = probeNoamAvailability().catch(() => disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP));
+    noamProbe = probeNoamAvailability().catch(() => disableAllDocumentsModes('noamUnavailable'));
 
     // chat.html resolves the profile per account, so a logout drops it and the next
-    // sign-in (another account, maybe one without a Spanish profile) probes afresh.
+    // sign-in (another account, maybe with other language profiles) probes afresh.
     // Neither event fires on boot, only on a later sign-in or an explicit logout.
     if (!authRequired) return;
     auth.on('signout', () => {
         noamProbeGeneration++;
         noamConfig = null;
-        disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP);
+        disableAllDocumentsModes('noamUnavailable');
+        applyCoachVisibility(null);
     });
     auth.on('signin', () => {
         noamProbeGeneration++;
         noamConfig = null;
-        noamProbe = probeNoamAvailability().catch(() => disableDocumentsMode(NOAM_UNAVAILABLE_TOOLTIP));
+        noamProbe = probeNoamAvailability().catch(() => disableAllDocumentsModes('noamUnavailable'));
     });
 });

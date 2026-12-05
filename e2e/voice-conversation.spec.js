@@ -149,7 +149,7 @@ const lastRecognition = (page, fn, ...args) =>
     page.evaluate(([fn, args]) => window.__rec[window.__rec.length - 1][fn](...args), [fn, args]);
 
 async function startConversation(page) {
-    await page.click('button.mode-btn[data-mode="conversation"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="conversation"]');
     await expect(page.locator('.message.assistant').last()).toContainText(OPENING);
 }
 
@@ -164,7 +164,7 @@ test('conversationGlyph谈_click_startsChatAndSpeaksOpeningInSpanish', async ({ 
     const langs = await page.evaluate(() => window.__spoken.map(s => s.lang));
     expect(langs.every(l => l === 'es-ES')).toBe(true);
     await expect(page.locator('input[name="coach"][value="spanish"]')).toBeChecked();
-    await expect(page.locator('button.mode-btn[data-mode="conversation"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="conversation"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('#micButton')).toBeVisible();
     await expect(page.locator('#speakButton')).toBeVisible();
 });
@@ -496,7 +496,7 @@ test('voiceControls_otherCoachOr語_hidden', async ({ page }) => {
     await expect(page.locator('#micButton')).toBeVisible();
 
     const before = await cancelled(page);
-    await page.click('button.mode-btn[data-mode="language"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
     await expect(page.locator('#topicGrid')).toBeVisible();
     await expect(page.locator('#micButton')).toBeHidden();
     await expect(page.locator('#speakButton')).toBeHidden();
@@ -529,8 +529,8 @@ test('sidebarOpen_conversationChat_selectsEspanolRadioAndGlyph谈', async ({ pag
     await item.click();
 
     await expect(page.locator('input[name="coach"][value="spanish"]')).toBeChecked();
-    await expect(page.locator('button.mode-btn[data-mode="conversation"]')).toHaveClass(/active/);
-    await expect(page.locator('button.mode-btn[data-mode="language"]')).not.toHaveClass(/active/);
+    await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="conversation"]')).toHaveClass(/active/);
+    await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]')).not.toHaveClass(/active/);
     await expect(page.locator('#micButton')).toBeVisible();
 });
 
@@ -573,7 +573,7 @@ test('conversationGlyph谈_doubleClick_startsOneChat', async ({ page }) => {
         await route.fallback();
     });
 
-    await page.dblclick('button.mode-btn[data-mode="conversation"]');
+    await page.dblclick('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="conversation"]');
 
     await expect(page.locator('.message.assistant').last()).toContainText(OPENING);
     await page.waitForTimeout(500);
@@ -583,7 +583,7 @@ test('conversationGlyph谈_doubleClick_startsOneChat', async ({ page }) => {
 test('espanolRadio_afterLeaving谈Chat_showsSetupWithoutStartingChat', async ({ page }) => {
     const state = await setup(page, { existing: true });
     await page.click('.conversation-item');
-    await expect(page.locator('button.mode-btn[data-mode="conversation"]')).toHaveClass(/active/);
+    await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="conversation"]')).toHaveClass(/active/);
 
     await page.click('input[name="coach"][value="none"]');
     await page.click('input[name="coach"][value="spanish"]');
@@ -591,7 +591,7 @@ test('espanolRadio_afterLeaving谈Chat_showsSetupWithoutStartingChat', async ({ 
     await expect(page.locator('#topicGrid')).toBeVisible();
     await page.waitForTimeout(300);
     expect(state.posts).toHaveLength(0);
-    await expect(page.locator('button.mode-btn[data-mode="language"]')).toHaveClass(/active/);
+    await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]')).toHaveClass(/active/);
 });
 
 test('liveReply_whileOlderReplyPlaying_cancelsItFirst', async ({ page }) => {
@@ -647,7 +647,7 @@ test('summaryButton_afterOneReply_visibleAndHiddenIn語', async ({ page }) => {
     await expect(page.locator('.message.assistant').last()).toContainText('Respuesta 1');
 
     await expect(page.locator('#summaryButton')).toBeVisible();
-    await page.click('button.mode-btn[data-mode="language"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
     await expect(page.locator('#summaryButton')).toBeHidden();
 });
 
@@ -734,7 +734,7 @@ test('openConversation_afterSummarized_otherModeRestoresComposer', async ({ page
     await openExistingChat(page);
     await expect(page.locator('.chat-input-container')).toBeHidden();
 
-    await page.click('button.mode-btn[data-mode="language"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
 
     await expect(page.locator('.chat-input-container')).toBeVisible();
 });
@@ -829,7 +829,7 @@ test('conversationButton_onClosedChat_startsNewConversation', async ({ page }) =
             { role: 'assistant', content: OPENING, corrections: [] }]) })
     );
 
-    await page.click('button.mode-btn[data-mode="conversation"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="conversation"]');
 
     await expect.poll(() => state.posts.length).toBe(1);
     expect(state.posts[0]).toMatchObject({ coachType: 'spanish-conversation', message: '' });

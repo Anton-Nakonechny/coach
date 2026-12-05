@@ -20,14 +20,14 @@ async function routeModelsAndConversations(page) {
 async function enterNoam(page) {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
 }
 
 test.describe('noam documents → 字 → 語 happy path', () => {
     test('the whole 文 chain end to end', async ({ page }) => {
         await routeModelsAndConversations(page);
         await page.route('**/api/noam/config', route =>
-            route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profileId: 'p-1' }) }));
+            route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profiles: { es: 'p-1' } }) }));
         await page.route(`${NOAM_BASE}/documents?language=es`, route =>
             route.fulfill({ contentType: 'application/json', body: JSON.stringify([
                 { id: DOC_ID, title: 'Un cuento', language: 'es', status: 'EXTRACTED', createdAt: '2026-09-10T10:00:00Z' },
@@ -54,7 +54,7 @@ test.describe('noam documents → 字 → 語 happy path', () => {
             seedBody = JSON.parse(route.request().postData());
             await route.fulfill({ contentType: 'application/json', body: JSON.stringify({
                 setId: 'set-1',
-                items: seedBody.items.map(it => ({ english: it.english, hint: `${it.spanish[0]}···`, spanish: it.spanish })),
+                items: seedBody.items.map(it => ({ prompt: it.gloss, hint: `${it.term[0]}···`, answer: it.term })),
             }) });
         });
 
@@ -69,9 +69,9 @@ test.describe('noam documents → 字 → 語 happy path', () => {
             checkBody = JSON.parse(route.request().postData());
             await route.fulfill({ contentType: 'application/json', body: JSON.stringify({
                 results: [
-                    { english: 'word1', spanish: 'palabra1', correct: true, fullHint: false },  // green
-                    { english: 'word2', spanish: 'palabra2', correct: true, fullHint: true },    // yellow
-                    { english: 'word3', spanish: 'palabra3', correct: false, fullHint: false },  // red
+                    { prompt: 'word1', answer: 'palabra1', correct: true, fullHint: false },  // green
+                    { prompt: 'word2', answer: 'palabra2', correct: true, fullHint: true },    // yellow
+                    { prompt: 'word3', answer: 'palabra3', correct: false, fullHint: false },  // red
                 ],
             }) });
         });
@@ -113,7 +113,7 @@ test.describe('noam documents → 字 → 語 happy path', () => {
 
         // 3. Proceed marks lex-0 KNOWN and seeds lex-1..lex-3 with their lexemeIds.
         await page.click('.noam-study-proceed');
-        await expect.poll(() => lexemeStatesBody).toEqual({ lexemeIds: ['lex-0'], state: 'KNOWN' });
+        await expect.poll(() => lexemeStatesBody).toEqual({ lexemeIds: ['lex-0'], state: 'KNOWN', language: 'es' });
         await expect.poll(() => seedBody).toBeTruthy();
         expect(seedBody.items.map(it => it.lexemeId).sort()).toEqual(['lex-1', 'lex-2', 'lex-3']);
 
@@ -161,9 +161,9 @@ test.describe('noam documents → 字 → 語 happy path', () => {
 test.describe('noam unavailable', () => {
     test('the 文 glyph is disabled and 語/字 still work', async ({ page }) => {
         await routeModelsAndConversations(page);
-        // A blank profileId is what probeNoamAvailability treats as "not configured".
+        // A blank profile id is what probeNoamAvailability treats as "not configured".
         await page.route('**/api/noam/config', route =>
-            route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profileId: '' }) }));
+            route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profiles: { es: '' } }) }));
         await page.route('**/api/coaches/spanish/topics', route =>
             route.fulfill({ contentType: 'application/json', body: JSON.stringify([
                 { level: 'A1', topics: ['viajes'] },
@@ -172,16 +172,16 @@ test.describe('noam unavailable', () => {
         await page.goto('/');
         await page.waitForLoadState('networkidle');
 
-        await expect(page.locator('button.mode-btn[data-mode="documents"]')).toBeDisabled();
+        await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]')).toBeDisabled();
 
         // 字 still works: switching to it shows the paste-words setup screen. Assert on
         // that screen's own text — startNewChat's welcome line is already an
         // .message.assistant before the click, so a bare presence check never fails.
-        await page.click('button.mode-btn[data-mode="words"]');
+        await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
         await expect(page.locator('.message.assistant').last()).toContainText('Escribe o pega palabras');
 
         // 語 still works: switching back renders the Spanish topic grid.
-        await page.click('button.mode-btn[data-mode="language"]');
+        await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
         await expect(page.locator('.topic-button', { hasText: 'viajes' })).toBeVisible();
     });
 });

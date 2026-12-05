@@ -4,10 +4,10 @@ const { MODELS_RESPONSE } = require('./fixtures');
 const TRANSLATE_RESPONSE = {
     setId: 'test-set-42',
     items: [
-        { english: 'Put a remedy', hint: 'p···…', spanish: 'poner remedio' },
-        { english: 'Bay', hint: 'b····', spanish: 'bahía' },
-        { english: 'Shrewd', hint: 'a······', spanish: 'astutos' },
-        { english: 'In fact', hint: 'd·…', spanish: 'de hecho' },
+        { prompt: 'Put a remedy', hint: 'p···…', answer: 'poner remedio' },
+        { prompt: 'Bay', hint: 'b····', answer: 'bahía' },
+        { prompt: 'Shrewd', hint: 'a······', answer: 'astutos' },
+        { prompt: 'In fact', hint: 'd·…', answer: 'de hecho' },
     ],
 };
 
@@ -44,7 +44,7 @@ test('toggle from 語 chat with sentence cards seeds the 字 quiz', async ({ pag
     });
 
     // Click 字 mode button to switch
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
 
     // Quiz rows should render from the translate response
     await expect(page.locator('.word-answer').first()).toBeVisible();
@@ -75,7 +75,7 @@ test('only the latest sentence block is used when toggling to 字', async ({ pag
         ], null);
     });
 
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
 
     await expect(page.locator('.word-answer').first()).toBeVisible();
     expect(capturedWords).toBe('segundo');
@@ -94,7 +94,7 @@ test('fallback to setup screen when no sentence cards present', async ({ page })
     await page.waitForLoadState('networkidle');
     // No addMessage calls — no sentence cards in chatMessages
 
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
 
     // Should show the 字 setup message, not trigger translate
     await expect(page.locator('.message.assistant').first()).toBeVisible();
