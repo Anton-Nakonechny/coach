@@ -4612,7 +4612,8 @@ class ChatApiTest {
         assertThat(body.get("items")).hasSize(2);
         assertThat(body.get("items").get(0).get("original").asText()).isEqualTo("yo sabo");
         assertThat(body.get("items").get(0).get("phrase").asText()).isEqualTo("yo sé");
-        assertThat(body.get("items").get(1).get("original").isNull()).isTrue();
+        assertThat(body.get("items").get(0).has("note")).isFalse();
+        assertThat(body.get("items").get(1).has("original")).isFalse();
         assertThat(body.get("items").get(1).get("phrase").asText()).isEqualTo("tener mono de algo");
         assertThat(body.get("items").get(1).get("note").asText()).isEqualTo("tener muchísimas ganas de algo");
         assertThat(body.get("model").asText()).isEqualTo("opus-4-8");
@@ -4708,6 +4709,19 @@ class ChatApiTest {
 
         var resp = postSummary(cid);
         restoreGatewayAnswer();
+
+        assertThat(resp.getStatusCode().is5xxServerError()).isTrue();
+        assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();
+        queueText("Sigamos.");
+        assertThat(postChat(chatBody("otra", "opus-4-8", null, cid)).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void summary_answerWithNoParsableLines_savesNothingAndChatStaysOpen() {
+        var cid = conversationWithCorrections();
+        queueText("| original | corregido |\n|---|---|");
+
+        var resp = postSummary(cid);
 
         assertThat(resp.getStatusCode().is5xxServerError()).isTrue();
         assertThat(Files.exists(CONV_DIR.resolve(cid + ".summary.jsonl"))).isFalse();

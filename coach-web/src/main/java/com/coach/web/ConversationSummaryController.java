@@ -78,8 +78,10 @@ public class ConversationSummaryController {
         var answer = claudeClient.generate(model,
                 List.of(new ApiMessage("user", List.of(new TextBlock(transcript)))),
                 effort, CoachService.SPANISH_CONVERSATION_SUMMARY_SYSTEM);
-        var summary = new ConversationSummary(ConversationSummaryParser.parse(answer), model.value(), effort,
-                Instant.now().toString());
+        var items = ConversationSummaryParser.parse(answer);
+        // Saving it would close the chat for good with nothing to show; the client retries instead.
+        if (items.isEmpty()) throw new IllegalStateException("The summary came back empty");
+        var summary = new ConversationSummary(items, model.value(), effort, Instant.now().toString());
         folder.saveSummary(conversationId, summary);
         return summary;
     }

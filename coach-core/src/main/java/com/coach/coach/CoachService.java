@@ -387,6 +387,7 @@ public class CoachService {
               (sin explicación y sin la etiqueta "más natural:").
             - Cada expresión o modismo que el tutor explicó o por el que el estudiante preguntó, con el formato:
               expresión — significado breve
+            - Usa → solo en las correcciones; nunca dentro del significado de una expresión.
             - Si no hay ni correcciones ni expresiones, escribe 2 o 3 frases naturales y útiles relacionadas con
               los temas de la conversación, con el formato: expresión — significado breve""";
 

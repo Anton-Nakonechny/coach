@@ -429,9 +429,11 @@ function addSummaryMessage(summary) {
     contentDiv.className = 'message-content';
     contentDiv.appendChild(buildSummaryCard(summary));
     const phrases = summary.items.map(i => i.phrase);
-    const practice = missedButton(phrases, '語', () => practiceSummary(phrases), ['frase', 'frases']);
-    practice.classList.add('summary-practice');
-    contentDiv.appendChild(practice);
+    if (phrases.length) {
+        const practice = missedButton(phrases, '語', () => practiceSummary(phrases), ['frase', 'frases']);
+        practice.classList.add('summary-practice');
+        contentDiv.appendChild(practice);
+    }
     messageDiv.appendChild(contentDiv);
     messageDiv.appendChild(buildCopyButton(summary.items.map(plainSummaryLine).join('\n')));
     chatMessages.appendChild(messageDiv);
@@ -451,19 +453,29 @@ function confirmSummary() {
     });
 }
 
-// Throws on failure so the modal shows the reason and the chat stays open.
+async function postSummary(id) {
+    const response = await apiFetch(`/conversations/${id}/summary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: currentModel, effort: currentEffort }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new Error(data.message || 'No se pudo crear el resumen'), { status: response.status });
+    return data;
+}
+
+// One silent retry, only where a second try can succeed: a dropped connection (TypeError)
+// or a 5xx (an LLM answer the server couldn't parse saves nothing). A 4xx or a
+// SignInRequiredError would fail the same way again. Then it throws so the modal shows the
+// reason and the chat stays open.
+const isRetryableSummaryError = e => e instanceof TypeError || e.status >= 500;
+
 async function createSummary(id) {
     const loading = createLoadingMessage();
     chatMessages.appendChild(loading);
     chatMessages.scrollTop = chatMessages.scrollHeight;
     try {
-        const response = await apiFetch(`/conversations/${id}/summary`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: currentModel, effort: currentEffort }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.message || 'No se pudo crear el resumen');
+        const data = await postSummary(id).catch(e => isRetryableSummaryError(e) ? postSummary(id) : Promise.reject(e));
         loading.remove();
         if (id === currentConversationId) addSummaryMessage(data);
         setConversationClosed(id, true);
@@ -474,10 +486,13 @@ async function createSummary(id) {
 }
 
 // Reopening a closed chat: its summary is the last message and the composer stays away.
+// An admin's read-only view of another user's chat reads it through the admin route.
 async function loadSummaryInto(id) {
+    const owner = readOnlyView?.conversationId === id ? readOnlyView.ownerId : null;
+    const path = owner ? `/admin/users/${owner}/conversations/${id}/summary` : `/conversations/${id}/summary`;
     try {
-        const response = await apiFetch(`/conversations/${id}/summary`);
-        if (!response.ok || id !== currentConversationId) return;
+        const response = await apiFetch(path);
+        if (!response.ok || (id !== currentConversationId && id !== readOnlyView?.conversationId)) return;
         addSummaryMessage(await response.json());
         setConversationClosed(id, true);
     } catch (e) {
@@ -1030,8 +1045,9 @@ function selectSpanishMode(mode) {
     // open chat via onCoachSelected('spanish') → resetToSetup(). The one
     // exception: a pending missed-words drill still needs to fire even when its
     // glyph is already the active mode (e.g. re-clicking 語 after word feedback).
-    // 谈 is exempt while no 谈 chat is open: its click is what starts one.
-    const startsConversation = mode === 'conversation' && !isVoiceChat();
+    // 谈 is exempt while no open 谈 chat can take a turn (none open, or a closed one):
+    // its click is what starts one.
+    const startsConversation = mode === 'conversation' && (!isVoiceChat() || isClosedChat());
     if (mode === spanishMode && !startsConversation && !(pendingMissedWords && pendingMissedWords.length)) return;
     setCoachRadio('spanish');
     setSpanishMode(mode);
@@ -1744,6 +1760,7 @@ async function sendMessage() {
 
     const isSpanishFirst = activeSetup === 'spanish';
     const userBubble = addMessage(message, 'user', attachmentsSnapshot);
+    if (summaryButton) summaryButton.hidden = true;   // no summary of a chat mid-turn
 
     const loadingMessage = createLoadingMessage();
     chatMessages.appendChild(loadingMessage);
@@ -1878,6 +1895,7 @@ async function sendMessage() {
         chatInput.disabled  = false;
         sendButton.disabled = false;
         attachButton.disabled = false;
+        syncSummaryButton();
         chatInput.focus();
     }
 }
@@ -2623,6 +2641,7 @@ async function openOwnedConversation(item) {
         setSpanishMode(item.coachType === CONVERSATION_SLUG ? 'conversation' : 'language');
         highlightActiveConversation();
         coachNote.textContent = '';
+        if (item.coachType === CONVERSATION_SLUG) await loadSummaryInto(item.conversationId);
     } catch (e) {
         console.error(e);
         coachNote.textContent = 'Failed to load conversation — refresh or click it in the sidebar.';

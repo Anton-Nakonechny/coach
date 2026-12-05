@@ -190,8 +190,10 @@ opening skipped, `===CORRECCIONES===` blocks kept) and sent as a **single user m
 `ConversationSummaryParser` turns the lines into `SummaryItem(original, phrase, note)`:
 `original → phrase` is a correction, `phrase — note` a taught expression (the prompt asks for 2–3
 topic phrases when there is nothing else). The result is stored in the sidecar `<id>.summary.jsonl`
-and is idempotent (a repeat POST returns it with no LLM call); an LLM failure saves nothing, so the
-chat stays open. `GET` returns it or 404 `No summary`. Once a summary exists the chat is **closed**:
+and is idempotent (a repeat POST returns it with no LLM call); an LLM failure — or an answer that
+parses to no items — saves nothing, so the chat stays open (the client retries the POST once before
+showing the error in the modal). 📋✓ is hidden while a turn is in flight; an admin's read-only view
+loads the summary through `GET /api/admin/users/{userId}/conversations/{id}/summary`. `GET` returns it or 404 `No summary`. Once a summary exists the chat is **closed**:
 `POST /api/chat` on it → 409 `Conversation is closed` (`ConversationClosedException`), and the
 client hides the composer. The client's 語 button seeds a new chat with the `phrase` of each item,
 one per line (`seedLanguageChat`, shared with `practiceMissed`). Gotchas: `conversationFiles()` skips

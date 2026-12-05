@@ -58,10 +58,12 @@ async function fakeSpeech(page, { recognition = true } = {}) {
  * built from the same state, so the sidebar row, conversationCoach and a reopened pane
  * all agree, like the server. `existing` seeds a conversation already on disk.
  */
-async function setup(page, { existing = false, recognition = true, summary = null, summaryStatus = 200 } = {}) {
+// summaryFailures: how many POSTs answer summaryStatus before the next one succeeds.
+async function setup(page, { existing = false, recognition = true, summary = null, summaryStatus = 200,
+                             summaryFailures = Infinity } = {}) {
     await fakeSpeech(page, { recognition });
     const state = { posts: [], started: existing, preview: '🇪🇸 Conversación', history: [], turns: 0,
-        summary, summaryStatus, summaryPosts: [] };
+        summary, summaryStatus, summaryFailures, summaryPosts: [] };
     if (existing) {
         state.history = [
             { role: 'user', content: OPENING_INSTRUCTION },
@@ -94,7 +96,7 @@ async function setup(page, { existing = false, recognition = true, summary = nul
     await page.route(`**/api/conversations/${CONVERSATION_ID}/summary`, route => {
         if (route.request().method() === 'POST') {
             state.summaryPosts.push(JSON.parse(route.request().postData()));
-            if (state.summaryStatus !== 200)
+            if (state.summaryStatus !== 200 && state.summaryPosts.length <= state.summaryFailures)
                 return route.fulfill({ status: state.summaryStatus, contentType: 'application/json',
                     body: JSON.stringify({ message: 'Summary exploded' }) });
             state.summary = SUMMARY;
@@ -755,7 +757,7 @@ test('sidebar_summarizedItem_showsBadgeAfterTopicTextOthersDont', async ({ page 
     await expect(page.locator('.conversation-item[data-id="other"] .summary-badge')).toHaveCount(0);
 });
 
-test('summaryButton_postFails_showsErrorInModalAndKeepsChatOpen', async ({ page }) => {
+test('summaryButton_postFailsTwice_showsErrorInModalAndKeepsChatOpen', async ({ page }) => {
     const state = await setup(page, { existing: true, summaryStatus: 500 });
     await openExistingChat(page);
 
@@ -763,8 +765,98 @@ test('summaryButton_postFails_showsErrorInModalAndKeepsChatOpen', async ({ page 
     await page.click('.noam-confirm-modal button:has-text("Resumir")');
 
     await expect(page.locator('.noam-modal-error')).toContainText('Summary exploded');
-    expect(state.summaryPosts).toHaveLength(1);
+    expect(state.summaryPosts).toHaveLength(2);
     await expect(page.locator('.summary-card')).toHaveCount(0);
     await expect(page.locator('.chat-input-container')).toBeVisible();
     await expect(page.locator('#summaryButton')).toBeVisible();
+});
+
+test('summaryButton_firstPostFails_retriesOnceAndRendersCard', async ({ page }) => {
+    const state = await setup(page, { existing: true, summaryStatus: 500, summaryFailures: 1 });
+    await openExistingChat(page);
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect(page.locator('.summary-card')).toBeVisible();
+    expect(state.summaryPosts).toHaveLength(2);
+    await expect(page.locator('.noam-confirm-modal')).toHaveCount(0);
+    await expect(page.locator('.chat-input-container')).toBeHidden();
+});
+
+test('summaryButton_postRejected4xx_noRetryShowsError', async ({ page }) => {
+    const state = await setup(page, { existing: true, summaryStatus: 400 });
+    await openExistingChat(page);
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect(page.locator('.noam-modal-error')).toContainText('Summary exploded');
+    expect(state.summaryPosts).toHaveLength(1);
+});
+
+test('summaryButton_firstPostNetworkFailure_retriesOnceAndRendersCard', async ({ page }) => {
+    const state = await setup(page, { existing: true });
+    await openExistingChat(page);
+    let aborted = false;
+    await page.route(`**/api/conversations/${CONVERSATION_ID}/summary`, route => {
+        if (route.request().method() !== 'POST' || aborted) return route.fallback();
+        aborted = true;
+        return route.abort('failed');
+    });
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect(page.locator('.summary-card')).toBeVisible();
+    expect(aborted).toBe(true);
+    expect(state.summaryPosts).toHaveLength(1);
+});
+
+test('conversationButton_onClosedChat_startsNewConversation', async ({ page }) => {
+    const state = await setup(page, { existing: true, summary: SUMMARY });
+    await openExistingChat(page);
+    await expect(page.locator('.chat-input-container')).toBeHidden();
+    // The server mints a fresh id for the new chat; the shared fake would reuse the closed one.
+    await page.route('**/api/chat', route => {
+        state.posts.push(JSON.parse(route.request().postData()));
+        return route.fulfill({ contentType: 'application/json',
+            body: JSON.stringify({ conversationId: 'conv-2', answer: OPENING, corrections: [] }) });
+    });
+    await page.route('**/api/conversations/conv-2', route =>
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify([
+            { role: 'user', content: OPENING_INSTRUCTION },
+            { role: 'assistant', content: OPENING, corrections: [] }]) })
+    );
+
+    await page.click('button.mode-btn[data-mode="conversation"]');
+
+    await expect.poll(() => state.posts.length).toBe(1);
+    expect(state.posts[0]).toMatchObject({ coachType: 'spanish-conversation', message: '' });
+    expect(state.posts[0].conversationId).toBeFalsy();
+    await expect(page.locator('.chat-input-container')).toBeVisible();
+});
+
+test('summaryButton_whileReplyIsPending_hiddenThenBack', async ({ page }) => {
+    await setup(page, { existing: true });
+    await openExistingChat(page);
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/chat', async route => { await held; await route.fallback(); });
+
+    await page.fill('#chatInput', 'ayer fui al trabajo');
+    await page.click('#sendButton');
+
+    await expect(page.locator('#summaryButton')).toBeHidden();
+    release();
+    await expect(page.locator('.message.assistant').last()).toContainText('Respuesta 1');
+    await expect(page.locator('#summaryButton')).toBeVisible();
+});
+
+test('openConversation_summaryWithNoItems_hidesPracticeButton', async ({ page }) => {
+    await setup(page, { existing: true, summary: { ...SUMMARY, items: [] } });
+    await openExistingChat(page);
+
+    await expect(page.locator('.summary-card')).toBeVisible();
+    await expect(page.locator('.summary-practice')).toHaveCount(0);
 });

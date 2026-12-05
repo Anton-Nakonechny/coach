@@ -56,6 +56,26 @@ class ConversationFolderSummaryTest {
     }
 
     @Test
+    void saveSummary_nullFields_areOmittedFromFile() throws IOException {
+        chat("abc");
+        var summary = new ConversationSummary(SUMMARY.items(), "sonnet-5-5", null, "2026-01-01T00:00:00Z");
+        folder.saveSummary("abc", summary);
+        assertFalse(Files.readString(folder.summaryPath("abc")).contains("null"));
+        assertEquals(summary, folder.summary("abc").orElseThrow());
+    }
+
+    @Test
+    void summary_legacyFileWithExplicitNulls_stillReads() throws IOException {
+        chat("abc");
+        Files.writeString(folder.summaryPath("abc"),
+                "{\"items\":[{\"original\":\"la cantidad calorías\",\"phrase\":\"la cantidad de calorías\",\"note\":null},"
+                        + "{\"original\":null,\"phrase\":\"tener mono de algo\",\"note\":\"tener muchísimas ganas de algo\"}],"
+                        + "\"model\":\"sonnet-5-5\",\"effort\":null,\"ts\":\"2026-01-01T00:00:00Z\"}\n");
+        var expected = new ConversationSummary(SUMMARY.items(), "sonnet-5-5", null, "2026-01-01T00:00:00Z");
+        assertEquals(expected, folder.summary("abc").orElseThrow());
+    }
+
+    @Test
     void summary_whenNone_isEmptyAndHasSummaryFalse() {
         chat("abc");
         assertTrue(folder.summary("abc").isEmpty());
