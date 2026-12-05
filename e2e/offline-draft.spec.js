@@ -62,7 +62,7 @@ test('entering a setup screen keeps an undelivered turn recoverable', async ({ p
     // The 文 button starts disabled until probeNoamAvailability() resolves; stub
     // both calls it makes so the probe succeeds and the button is clickable.
     await page.route('**/api/noam/config', route =>
-        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profileId: 'p1' }) })
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profiles: { es: 'p1' } }) })
     );
     await page.route(`${NOAM_BASE}/documents?language=es`, route =>
         route.fulfill({ contentType: 'application/json', body: JSON.stringify([]) })
@@ -77,7 +77,7 @@ test('entering a setup screen keeps an undelivered turn recoverable', async ({ p
     // 文 empties the chat pane for the documents shell. The queued turn survives
     // in the outbox, so its bubble snapshot must survive too — without it the
     // next flush has nothing to settle the answer onto and drops it silently.
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
     // The noam shell posts no bubble of its own, so nothing schedules a save
     // until the user types — and then the snapshot is of a pane the pending
     // bubble is no longer in. clearDraft's refusal doesn't cover that: this
@@ -115,7 +115,7 @@ test('a setup screen that posts its own bubble still keeps an undelivered turn',
     // 字 wipes the pane and adds its own welcome bubble, whose deferred save
     // rewrites the draft 300 ms later with no hand on the keyboard — the same
     // overwrite the noam shell needs a keystroke for.
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
     await expect(page.locator('.message.assistant').last()).toContainText('字');
     await page.waitForTimeout(500);
 
@@ -140,7 +140,7 @@ test('a restored 字 screen can still route a pasted word list', async ({ page }
         translateWords = JSON.parse(route.request().postData()).words;
         await route.fulfill({
             contentType: 'application/json',
-            body: JSON.stringify({ setId: 'set-1', items: [{ english: 'wine', hint: 'v···', spanish: 'vino' }] }),
+            body: JSON.stringify({ setId: 'set-1', items: [{ prompt: 'wine', hint: 'v···', answer: 'vino' }] }),
         });
     });
     await page.route('**/api/chat', route => route.abort('failed'));
@@ -150,7 +150,7 @@ test('a restored 字 screen can still route a pasted word list', async ({ page }
 
     // 字's whole UI is one addMessage bubble, so it is in the snapshot — unlike a
     // topic grid. Type into it without sending, then reload.
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
     await expect(page.locator('.message.assistant').last()).toContainText('字');
     await page.fill('#chatInput', 'vino');
     await page.evaluate(() => window.saveDraftNow());

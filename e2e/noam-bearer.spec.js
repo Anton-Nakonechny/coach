@@ -35,8 +35,8 @@ async function routeSignedIn(page, { profiles } = {}) {
         refreshes: 0,
         // noam's real /me shape: StudyProfile carries `profileId`, not `id`.
         profiles: profiles || [
-            { profileId: 'p-en', studyLang: 'en' },
-            { profileId: PROFILE_ID, studyLang: 'es' },
+            { profileId: 'p-en', studyLang: 'en', refLang: 'uk' },
+            { profileId: PROFILE_ID, studyLang: 'es', refLang: 'en' },
         ],
         profilesFor: {},     // access token -> that account's profiles, for a second user
         noamRejectsAll: false, // noam turns away every Bearer, even ones auth-service just issued
@@ -68,7 +68,7 @@ async function routeSignedIn(page, { profiles } = {}) {
         return json(route, pair);
     });
     await page.route('**/api/noam/config', route =>
-        json(route, { baseUrl: NOAM_BASE, profileId: 'legacy-profile' }));
+        json(route, { baseUrl: NOAM_BASE, profiles: { es: 'legacy-profile' } }));
     await page.route('**/api/noam/lexeme-states', guarded((route, request) => {
         state.lexemeStates.push({ bearer: bearerOf(request), body: JSON.parse(request.postData()) });
         return route.fulfill({ status: 204, body: '' });
@@ -107,7 +107,7 @@ async function routeSignedIn(page, { profiles } = {}) {
 async function enterNoam(page) {
     await page.goto('/chat.html');
     await page.waitForLoadState('networkidle');
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
 }
 
 const callsTo = (state, key) => state.noam.filter(([k]) => k === key);
@@ -144,7 +144,7 @@ test('marking a word known posts /api/noam/lexeme-states with the Bearer', async
     await page.click('.noam-study-back');
 
     await expect.poll(() => state.lexemeStates).toEqual([
-        { bearer: 'Bearer access-1', body: { lexemeIds: ['lex-0'], state: 'KNOWN' } },
+        { bearer: 'Bearer access-1', body: { lexemeIds: ['lex-0'], state: 'KNOWN', language: 'es' } },
     ]);
 });
 
@@ -161,14 +161,53 @@ test('a noam 401 refreshes once and retries the read with the new token', async 
 });
 
 test('a signed-in user with no es profile gets 文 disabled', async ({ page }) => {
-    await routeSignedIn(page, { profiles: [{ profileId: 'p-en', studyLang: 'en' }] });
+    await routeSignedIn(page, { profiles: [{ profileId: 'p-en', studyLang: 'en', refLang: 'uk' }] });
     await page.goto('/chat.html');
     await page.waitForLoadState('networkidle');
 
-    await expect(page.locator('button.mode-btn[data-mode="documents"]')).toBeDisabled();
+    await expect(page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]')).toBeDisabled();
 });
 
-const documentsButton = page => page.locator('button.mode-btn[data-mode="documents"]');
+const documentsButton = page => page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
+const spanishLine = page => page.locator('.language-line[data-language="spanish"]');
+
+test('applyCoachVisibility_onlyEnUkProfile_hidesSpanishLine', async ({ page }) => {
+    await routeSignedIn(page, { profiles: [{ profileId: 'p-en', studyLang: 'en', refLang: 'uk' }] });
+    await page.goto('/chat.html');
+    await page.waitForLoadState('networkidle');
+
+    await expect(spanishLine(page)).toBeHidden();
+});
+
+test('applyCoachVisibility_esProfileWithOtherRefLang_hidesSpanishLine', async ({ page }) => {
+    await routeSignedIn(page, { profiles: [{ profileId: 'p-es-uk', studyLang: 'es', refLang: 'uk' }] });
+    await page.goto('/chat.html');
+    await page.waitForLoadState('networkidle');
+
+    await expect(spanishLine(page)).toBeHidden();
+});
+
+test('applyCoachVisibility_meFails_showsSpanishLine', async ({ page }) => {
+    await routeSignedIn(page, { profiles: [{ profileId: 'p-en', studyLang: 'en', refLang: 'uk' }] });
+    await page.route(`${NOAM_BASE}/me`, route => route.fulfill({
+        status: 500, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{}',
+    }));
+    await page.goto('/chat.html');
+    // The probe has run to its failure branch once 文 is disabled.
+    await expect(documentsButton(page)).toBeDisabled();
+
+    await expect(spanishLine(page)).toBeVisible();
+});
+
+test('applyCoachVisibility_indexHtmlWithoutLegacyProfile_neverHides', async ({ page }) => {
+    await page.route('**/api/models', route => json(route, MODELS_RESPONSE));
+    await page.route('**/api/conversations', route => json(route, []));
+    await page.route('**/api/noam/config', route => json(route, { baseUrl: NOAM_BASE, profiles: {} }));
+    await page.goto('/');
+    await expect(documentsButton(page)).toBeDisabled();
+
+    await expect(spanishLine(page)).toBeVisible();
+});
 const storedTokens = page => page.evaluate(() => JSON.parse(localStorage.getItem('coach.auth.tokens')));
 
 /** Log out here, then sign in as access-<n> from another tab (the storage event signs this one in). */
@@ -186,12 +225,12 @@ async function switchAccount(page, n) {
 test('signing in as another account re-resolves the noam profile', async ({ page }) => {
     const state = await routeSignedIn(page);
     state.valid.add('access-b');
-    state.profilesFor['access-b'] = [{ profileId: 'p-es-b', studyLang: 'es' }];
+    state.profilesFor['access-b'] = [{ profileId: 'p-es-b', studyLang: 'es', refLang: 'en' }];
     await page.goto('/chat.html');
     await page.waitForLoadState('networkidle');
 
     await switchAccount(page, 'b');
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
     await page.click('.noam-tab[data-tab="cola"]');
     await expect(page.locator('.noam-study-row')).toHaveCount(1);
 
@@ -205,7 +244,7 @@ test('a previous account\'s probe finishing late never overwrites the new accoun
     let releaseFirst;
     state.holdMe['access-1'] = new Promise(resolve => { releaseFirst = resolve; });
     state.valid.add('access-b');
-    state.profilesFor['access-b'] = [{ profileId: 'p-es-b', studyLang: 'es' }];
+    state.profilesFor['access-b'] = [{ profileId: 'p-es-b', studyLang: 'es', refLang: 'en' }];
     await page.goto('/chat.html');
     await expect.poll(() => callsTo(state, 'GET /me').length).toBe(1);
 
@@ -217,7 +256,7 @@ test('a previous account\'s probe finishing late never overwrites the new accoun
     await lateAnswer;
     // Let the late probe run to completion before 文 reads noamConfig.
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
     await page.click('.noam-tab[data-tab="cola"]');
     await expect(page.locator('.noam-study-row')).toHaveCount(1);
 
@@ -226,16 +265,18 @@ test('a previous account\'s probe finishing late never overwrites the new accoun
 });
 
 test('文 disabled for an account without an es profile is enabled after switching to one with it', async ({ page }) => {
-    const state = await routeSignedIn(page, { profiles: [{ profileId: 'p-en', studyLang: 'en' }] });
+    const state = await routeSignedIn(page, { profiles: [{ profileId: 'p-en', studyLang: 'en', refLang: 'uk' }] });
     state.valid.add('access-b');
-    state.profilesFor['access-b'] = [{ profileId: 'p-es-b', studyLang: 'es' }];
+    state.profilesFor['access-b'] = [{ profileId: 'p-es-b', studyLang: 'es', refLang: 'en' }];
     await page.goto('/chat.html');
     await page.waitForLoadState('networkidle');
     await expect(documentsButton(page)).toBeDisabled();
+    await expect(spanishLine(page)).toBeHidden();
 
     await switchAccount(page, 'b');
 
     await expect(documentsButton(page)).toBeEnabled();
+    await expect(spanishLine(page)).toBeVisible();
 });
 
 test('a 401 from noam itself never signs the user out of coach', async ({ page }) => {

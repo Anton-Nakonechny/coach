@@ -250,16 +250,21 @@ header { display: none; }
     color: var(--coach-accent);
 }
 
-/* Spanish conversations: gualda (Spanish flag yellow, Pantone 116) */
-.conversation-item.spanish-chat {
-    color: #f1bf00;
-    border-color: rgba(241, 191, 0, 0.45);
+/* Language-coach conversations (語 and 谈): each language's cssClass sets its colour,
+   the border at 45% alpha. */
+.conversation-item.language-chat {
+    color: var(--lang-color);
+    border-color: var(--lang-border);
 }
-.conversation-item.spanish-chat:hover,
-.conversation-item.spanish-chat.active {
-    border-color: #f1bf00;
-    color: #f1bf00;
+.conversation-item.language-chat:hover,
+.conversation-item.language-chat.active {
+    border-color: var(--lang-color);
+    color: var(--lang-color);
 }
+/* Spanish: gualda (Spanish flag yellow, Pantone 116) */
+.conversation-item.spanish-chat { --lang-color: #f1bf00; --lang-border: rgba(241, 191, 0, 0.45); }
+/* English */
+.conversation-item.english-chat { --lang-color: #4F7FE0; --lang-border: rgba(79, 127, 224, 0.45); }
 
 /* Java conversations: Java's long-standing "Duke blue" brand color */
 .conversation-item.java-chat {
@@ -512,6 +517,9 @@ header { display: none; }
     font-size: 0.875rem;
     cursor: pointer;
 }
+
+/* chat.html hides a language line whose noam profile the account lacks (noam.js). */
+.coach-options .language-line[hidden] { display: none; }
 
 .coach-options input[type="radio"] {
     accent-color: var(--primary-color);

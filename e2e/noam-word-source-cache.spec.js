@@ -25,7 +25,7 @@ test('a missed homograph pair reseeds both distinct lexemeIds, not the same one 
             contentType: 'application/json',
             body: JSON.stringify({
                 setId: `set-${seedRequests.length}`,
-                items: body.items.map(it => ({ english: it.english, hint: it.spanish[0], spanish: it.spanish })),
+                items: body.items.map(it => ({ prompt: it.gloss, hint: it.term[0], answer: it.term })),
             }),
         });
     });
@@ -35,8 +35,8 @@ test('a missed homograph pair reseeds both distinct lexemeIds, not the same one 
             contentType: 'application/json',
             body: JSON.stringify({
                 results: [
-                    { english: 'wine', spanish: 'vino', correct: false, fullHint: false },
-                    { english: 'he came', spanish: 'vino', correct: false, fullHint: false },
+                    { prompt: 'wine', answer: 'vino', correct: false, fullHint: false },
+                    { prompt: 'he came', answer: 'vino', correct: false, fullHint: false },
                 ],
             }),
         });
@@ -50,8 +50,8 @@ test('a missed homograph pair reseeds both distinct lexemeIds, not the same one 
     // different noam lexemes.
     await page.evaluate(() => {
         window.startWordQuizFromNoam([
-            { lexemeId: 'lex-vino-wine', spanish: 'vino', english: 'wine' },
-            { lexemeId: 'lex-vino-came', spanish: 'vino', english: 'he came' },
+            { lexemeId: 'lex-vino-wine', term: 'vino', gloss: 'wine' },
+            { lexemeId: 'lex-vino-came', term: 'vino', gloss: 'he came' },
         ]);
     });
 
@@ -72,14 +72,14 @@ test('a missed homograph pair reseeds both distinct lexemeIds, not the same one 
 // response order is NOT the request order. Reversing it here is the smallest
 // shuffle that actually crosses two homograph twins; the other spec's stub
 // echoes request order and so can never catch this.
-test('a shuffled seed response still pairs each lexemeId with its own english', async ({ page }) => {
+test('a shuffled seed response still pairs each lexemeId with its own gloss', async ({ page }) => {
     await routeDefaults(page);
 
     const seedRequests = [];
     await page.route('**/api/spanish/words/seed', async route => {
         const body = JSON.parse(route.request().postData());
         seedRequests.push(body.items);
-        const items = body.items.map(it => ({ english: it.english, hint: it.spanish[0], spanish: it.spanish }));
+        const items = body.items.map(it => ({ prompt: it.gloss, hint: it.term[0], answer: it.term }));
         await route.fulfill({
             contentType: 'application/json',
             body: JSON.stringify({ setId: `set-${seedRequests.length}`, items: items.reverse() }),
@@ -92,8 +92,8 @@ test('a shuffled seed response still pairs each lexemeId with its own english', 
             contentType: 'application/json',
             body: JSON.stringify({
                 results: [
-                    { english: 'he came', spanish: 'vino', correct: false, fullHint: false },
-                    { english: 'wine', spanish: 'vino', correct: false, fullHint: false },
+                    { prompt: 'he came', answer: 'vino', correct: false, fullHint: false },
+                    { prompt: 'wine', answer: 'vino', correct: false, fullHint: false },
                 ],
             }),
         });
@@ -104,8 +104,8 @@ test('a shuffled seed response still pairs each lexemeId with its own english', 
 
     await page.evaluate(() => {
         window.startWordQuizFromNoam([
-            { lexemeId: 'lex-vino-wine', spanish: 'vino', english: 'wine' },
-            { lexemeId: 'lex-vino-came', spanish: 'vino', english: 'he came' },
+            { lexemeId: 'lex-vino-wine', term: 'vino', gloss: 'wine' },
+            { lexemeId: 'lex-vino-came', term: 'vino', gloss: 'he came' },
         ]);
     });
 
@@ -118,7 +118,7 @@ test('a shuffled seed response still pairs each lexemeId with its own english', 
     await expect.poll(() => seedRequests.length).toBe(2);
     // Both lexemes come back (the old assertion), AND each keeps its own gloss —
     // a crossed pair would report the wine grade to the "he came" lexeme.
-    const byLexeme = Object.fromEntries(seedRequests[1].map(it => [it.lexemeId, it.english]));
+    const byLexeme = Object.fromEntries(seedRequests[1].map(it => [it.lexemeId, it.gloss]));
     expect(byLexeme).toEqual({ 'lex-vino-wine': 'wine', 'lex-vino-came': 'he came' });
 });
 
@@ -133,7 +133,7 @@ test('practicar en 語 then back to 字 still reseeds via noam, not the LLM tran
             contentType: 'application/json',
             body: JSON.stringify({
                 setId: `set-${seedRequests.length}`,
-                items: body.items.map(it => ({ english: it.english, hint: it.spanish[0], spanish: it.spanish })),
+                items: body.items.map(it => ({ prompt: it.gloss, hint: it.term[0], answer: it.term })),
             }),
         });
     });
@@ -141,7 +141,7 @@ test('practicar en 語 then back to 字 still reseeds via noam, not the LLM tran
         await route.fulfill({
             contentType: 'application/json',
             body: JSON.stringify({
-                results: [{ english: 'shrewd', spanish: 'astutos', correct: false, fullHint: false }],
+                results: [{ prompt: 'shrewd', answer: 'astutos', correct: false, fullHint: false }],
             }),
         });
     });
@@ -150,7 +150,7 @@ test('practicar en 語 then back to 字 still reseeds via noam, not the LLM tran
         translateCalled = true;
         await route.fulfill({
             contentType: 'application/json',
-            body: JSON.stringify({ setId: 'llm-set', items: [{ english: 'shrewd', hint: 'a', spanish: 'astutos' }] }),
+            body: JSON.stringify({ setId: 'llm-set', items: [{ prompt: 'shrewd', hint: 'a', answer: 'astutos' }] }),
         });
     });
     // T11 inserts a topic screen between the noam-sourced results and 語 practice
@@ -183,7 +183,7 @@ test('practicar en 語 then back to 字 still reseeds via noam, not the LLM tran
     await page.waitForLoadState('networkidle');
 
     await page.evaluate(() => {
-        window.startWordQuizFromNoam([{ lexemeId: 'lex-astutos', spanish: 'astutos', english: 'shrewd' }]);
+        window.startWordQuizFromNoam([{ lexemeId: 'lex-astutos', term: 'astutos', gloss: 'shrewd' }]);
     });
     await expect(page.locator('.word-answer').first()).toBeVisible();
     await page.locator('.word-answer').first().fill('wrong');
@@ -197,9 +197,9 @@ test('practicar en 語 then back to 字 still reseeds via noam, not the LLM tran
     await expect(page.locator('.sentence-cards')).toBeVisible();
 
     // Back to 字 — must still resolve lex-astutos via noam, not fall back to /translate.
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
 
     await expect.poll(() => seedRequests.length).toBe(2);
-    expect(seedRequests[1]).toEqual([{ lexemeId: 'lex-astutos', spanish: 'astutos', english: 'shrewd' }]);
+    expect(seedRequests[1]).toEqual([{ lexemeId: 'lex-astutos', term: 'astutos', gloss: 'shrewd' }]);
     expect(translateCalled).toBe(false);
 });

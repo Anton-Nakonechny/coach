@@ -9,7 +9,7 @@ test('Spanish history item shows gualda color', async ({ page }) => {
         route.fulfill({
             contentType: 'application/json',
             body: JSON.stringify([
-                { conversationId: 'spanish-1', preview: 'Español · Ser y estar', coachType: 'spanish' },
+                { conversationId: 'spanish-1', preview: '🇪🇸 Español · Ser y estar', coachType: 'spanish' },
                 { conversationId: 'coo-1',     preview: 'COO · crisis',          coachType: 'chief-operating-officer' },
                 { conversationId: 'plain-1',   preview: 'Hello world',           coachType: null },
             ]),

@@ -31,7 +31,7 @@ async function routeNoam(page, { pages, onLexemeStates, studyItemsHandler, onOff
     await page.route('**/api/conversations', route =>
         route.fulfill({ contentType: 'application/json', body: JSON.stringify([]) }));
     await page.route('**/api/noam/config', route =>
-        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profileId: 'p1' }) }));
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profiles: { es: 'p1' } }) }));
     await page.route(`${NOAM_BASE}/documents?language=es`, route =>
         route.fulfill({ contentType: 'application/json', body: JSON.stringify([
             { id: DOC_ID, title: 'Mi documento', language: 'es', status: 'EXTRACTED', createdAt: '2026-09-01T10:00:00Z' },
@@ -58,7 +58,7 @@ async function routeNoam(page, { pages, onLexemeStates, studyItemsHandler, onOff
         const { items } = JSON.parse(route.request().postData());
         await route.fulfill({ contentType: 'application/json', body: JSON.stringify({
             setId: 'set-1',
-            items: items.map(it => ({ english: it.english, hint: it.spanish[0], spanish: it.spanish })),
+            items: items.map(it => ({ prompt: it.gloss, hint: it.term[0], answer: it.term })),
         }) });
     });
 }
@@ -72,7 +72,7 @@ async function openDocument(page) {
 async function enterNoam(page) {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
 }
 
 test('Continuar hands checked items off to the 字 quiz', async ({ page }) => {
@@ -85,7 +85,7 @@ test('Continuar hands checked items off to the 字 quiz', async ({ page }) => {
     await expect(page.locator('.word-check')).toBeVisible();
 });
 
-// Untranslated study items are dropped before /seed is called (a blank english
+// Untranslated study items are dropped before /seed is called (a blank gloss
 // would 400 the whole batch). When that drops everything, Continuar has nothing
 // to hand off — and must say so rather than looking dead.
 test('Continuar reports a selection with no translations instead of doing nothing', async ({ page }) => {
@@ -132,7 +132,7 @@ test('a study-item load failure is reported in Spanish', async ({ page }) => {
     await routeNoam(page, { studyItemsHandler: route => route.abort('failed') });
     await page.goto('/');
     await page.waitForLoadState('networkidle');
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
     await page.click('.noam-doc-row');
 
     await expect(page.locator('.noam-error')).toContainText('No se pudo conectar con noam');
@@ -155,7 +155,7 @@ test('going back flushes marks instead of dropping them', async ({ page }) => {
     await page.click('.noam-study-back');
 
     await expect(page.locator('.noam-doc-row')).toBeVisible();
-    await expect.poll(() => flushed).toEqual([{ lexemeIds: ['lex-0'], state: 'KNOWN' }]);
+    await expect.poll(() => flushed).toEqual([{ lexemeIds: ['lex-0'], state: 'KNOWN', language: 'es' }]);
 });
 
 // The Documentos/Cola tab buttons stay clickable while a study list is open and,
@@ -175,7 +175,7 @@ test('switching tabs flushes marks instead of dropping them', async ({ page }) =
     await page.locator('.noam-study-row').first().locator('.noam-mark-known').click();
     await page.click('.noam-tab[data-tab="cola"]');
 
-    await expect.poll(() => flushed).toEqual([{ lexemeIds: ['lex-0'], state: 'KNOWN' }]);
+    await expect.poll(() => flushed).toEqual([{ lexemeIds: ['lex-0'], state: 'KNOWN', language: 'es' }]);
 });
 
 // Re-clicking Cola is the natural "refresh" gesture, and it runs the background
