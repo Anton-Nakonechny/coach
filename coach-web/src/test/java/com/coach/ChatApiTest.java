@@ -139,6 +139,10 @@ class ChatApiTest {
         registry.add("coach.noam.base-url", () -> "http://localhost:8080/api/v1");
         registry.add("coach.noam.profile-id", () -> "profile-test-1");
         registry.add("coach.noam.user-id", () -> "user-test-secret");
+        // Pin es explicitly: CI copies application.yml.example, whose languages.es block would
+        // otherwise win over the flat ids above (the fallback itself is covered by AppConfigTest).
+        registry.add("coach.noam.languages.es.profile-id", () -> "profile-test-1");
+        registry.add("coach.noam.languages.es.user-id", () -> "user-test-secret");
         registry.add("coach.noam.languages.en.profile-id", () -> "profile-test-en");
         registry.add("coach.noam.languages.en.user-id", () -> "user-test-en-secret");
         // Turns the auth-client auto-config on (Bearer filter + Optional<AuthenticatedUser>
@@ -4012,7 +4016,7 @@ class ChatApiTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         var body = json(response);
         assertThat(body.get("baseUrl").asText()).isEqualTo("http://localhost:8080/api/v1");
-        // es falls back to the flat profile-id; en comes from coach.noam.languages.en.
+        // Both come from coach.noam.languages.<code>; the flat-id fallback is covered by AppConfigTest.
         assertThat(body.get("profiles")).isEqualTo(mapper.valueToTree(
                 Map.of("es", "profile-test-1", "en", "profile-test-en")));
         assertThat(body.size()).isEqualTo(2);
