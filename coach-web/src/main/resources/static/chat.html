@@ -8,7 +8,7 @@
     <meta http-equiv="Expires" content="0">
     <title>Claude Chat</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="stylesheet" href="style.css?v=17">
+    <link rel="stylesheet" href="style.css?v=18">
 </head>
 <body>
     <div class="container">
@@ -140,9 +140,18 @@
                     <div class="coach-options">
                         <label><input type="radio" name="coach" value="none" checked> None</label>
                         <label><input type="radio" name="coach" value="chief-operating-officer"> Chief Operating Officer</label>
-                        <label>
+                        <label class="language-line" data-language="spanish">
                             <input type="radio" name="coach" value="spanish"> Español
-                            <span id="spanishModeToggle" class="mode-toggle">
+                            <span class="mode-toggle language-mode-toggle" data-language="spanish">
+                                <button class="mode-btn active" data-mode="language" data-tooltip="language mode" aria-pressed="true">語</button>
+                                <button class="mode-btn" data-mode="words" data-tooltip="words mode" aria-pressed="false">字</button>
+                                <button class="mode-btn" data-mode="documents" data-tooltip="documents mode" aria-pressed="false">文</button>
+                                <button class="mode-btn" data-mode="conversation" data-tooltip="conversation mode" aria-pressed="false">谈</button>
+                            </span>
+                        </label>
+                        <label class="language-line" data-language="english">
+                            <input type="radio" name="coach" value="english"> English
+                            <span class="mode-toggle language-mode-toggle" data-language="english">
                                 <button class="mode-btn active" data-mode="language" data-tooltip="language mode" aria-pressed="true">語</button>
                                 <button class="mode-btn" data-mode="words" data-tooltip="words mode" aria-pressed="false">字</button>
                                 <button class="mode-btn" data-mode="documents" data-tooltip="documents mode" aria-pressed="false">文</button>
@@ -178,7 +187,7 @@
     <script>window.COACH_AUTH_REQUIRED = true;</script>
     <script src="auth.js?v=5"></script>
     <script src="voice.js?v=3"></script>
-    <script src="script.js?v=43"></script>
-    <script src="noam.js?v=18"></script>
+    <script src="script.js?v=45"></script>
+    <script src="noam.js?v=19"></script>
 </body>
 </html>

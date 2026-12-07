@@ -4,12 +4,12 @@ const { MODELS_RESPONSE } = require('./fixtures');
 const TRANSLATE_RESPONSE = {
     setId: 'test-set-id',
     items: [
-        { english: 'To go unnoticed', hint: 'pasa·················', spanish: 'pasar desapercibido' },
-        { english: 'Right place',     hint: 'el s·',               spanish: 'el sitio' },
+        { prompt: 'To go unnoticed', hint: 'pasa·················', answer: 'pasar desapercibido' },
+        { prompt: 'Right place',     hint: 'el s·',               answer: 'el sitio' },
     ],
 };
 
-const MAX_SPANISH_LEN = Math.max(...TRANSLATE_RESPONSE.items.map(i => i.spanish.length)); // 19
+const MAX_SPANISH_LEN = Math.max(...TRANSLATE_RESPONSE.items.map(i => i.answer.length)); // 19
 
 test('字 word quiz input fields are wide enough to show the longest Spanish answer', async ({ page }) => {
     await page.route('**/api/models', route =>
@@ -28,7 +28,7 @@ test('字 word quiz input fields are wide enough to show the longest Spanish ans
     await page.locator('input[name="coach"][value="spanish"]').click();
 
     // Switch to 字 (words) mode
-    await page.locator('.mode-btn[data-mode="words"]').click();
+    await page.locator('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]').click();
 
     // Type words and submit
     await page.locator('#chatInput').fill('pasar desapercibido, el sitio');

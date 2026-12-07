@@ -9,6 +9,7 @@ import com.coach.coach.ConversationReplyParser;
 import com.coach.coach.QuestionParser;
 import com.coach.coach.SentenceParser;
 import com.coach.dto.SentenceItem;
+import com.coach.language.LanguageProfile;
 import com.coach.model.CoachType;
 import com.coach.store.ConversationFolder;
 import com.coach.web.dto.MessageItem;
@@ -16,7 +17,8 @@ import com.coach.web.dto.Role;
 
 /**
  * A stored conversation as the history endpoints return it: the persisted records, with
- * the read-time-derived {@code sentences} (Spanish) or {@code question} (Claude Architect)
+ * the read-time-derived {@code sentences} (a language's 語), {@code corrections} (its 谈) or
+ * {@code question} (Claude Architect)
  * filled in on assistant turns. Shared by the own-chat and the admin routes.
  */
 final class ConversationHistory {
@@ -31,14 +33,15 @@ final class ConversationHistory {
         var coachType = folder.coachMeta(conversationId)
                 .map(CoachMeta::coachType)
                 .orElse(CoachType.NONE);
-        if (coachType == CoachType.SPANISH)
-            return enrichAssistant(messages, ConversationHistory::parseSentences, MessageItem::withSentences);
         if (coachType == CoachType.CLAUDE_ARCHITECT)
             return enrichAssistant(messages, QuestionParser::parse, MessageItem::withQuestion);
-        if (coachType == CoachType.SPANISH_CONVERSATION)
-            return enrichAssistant(messages, ConversationReplyParser::parse,
-                    (m, reply) -> m.withCorrections(reply.spokenText(), reply.corrections()));
-        return messages;
+        var language = LanguageProfile.forType(coachType);
+        if (language.isEmpty()) return messages;
+        var profile = language.get();
+        if (coachType == profile.coachType())
+            return enrichAssistant(messages, ConversationHistory::parseSentences, MessageItem::withSentences);
+        return enrichAssistant(messages, text -> ConversationReplyParser.parse(text, profile.markers()),
+                (m, reply) -> m.withCorrections(reply.spokenText(), reply.corrections()));
     }
 
     /** User replies in a stored conversation, the synthetic opening instruction excluded. */

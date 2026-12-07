@@ -1,21 +1,31 @@
 package com.coach.coach;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
 import com.coach.coach.ConversationReplyParser.ConversationReply;
 import com.coach.dto.CorrectionItem;
+import com.coach.language.LanguageProfile;
+import com.coach.language.Markers;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ConversationReplyParserTest {
 
+    private static final Markers ES = LanguageProfile.SPANISH.markers();
+
+    /** Markers of a made-up language, so the parser is proven to read only what it is given. */
+    static final Markers OTHER = new Markers("===VERDICT===", Map.of("CORRECT", "GOOD"), "Done.", "Shall we go on?",
+            "===CORRECTIONS===", "===TOPIC===", "more natural", Set.of("of", "the"));
+
     @Test
     void parse_noMarkers_returnsAnswerUnchangedNoCorrectionsNoTopic() {
         var answer = "¡Hola! ¿Qué tal tu día?";
 
-        var reply = ConversationReplyParser.parse(answer);
+        var reply = ConversationReplyParser.parse(answer, ES);
 
         assertThat(reply).isEqualTo(new ConversationReply(answer, List.of(), null));
     }
@@ -32,7 +42,7 @@ class ConversationReplyParserTest {
                 Trabajo remoto
                 """;
 
-        var reply = ConversationReplyParser.parse(answer);
+        var reply = ConversationReplyParser.parse(answer, ES);
 
         assertThat(reply.spokenText()).isEqualTo("¡Qué bien! ¿Y cómo fuiste al trabajo?");
         assertThat(reply.corrections()).containsExactly(
@@ -43,7 +53,7 @@ class ConversationReplyParserTest {
 
     @Test
     void parse_topicOnly_returnsTopicAndNoCorrections() {
-        var reply = ConversationReplyParser.parse("¿Te gusta viajar?\n===TEMA===\nViajes");
+        var reply = ConversationReplyParser.parse("¿Te gusta viajar?\n===TEMA===\nViajes", ES);
 
         assertThat(reply).isEqualTo(new ConversationReply("¿Te gusta viajar?", List.of(), "Viajes"));
     }
@@ -60,7 +70,7 @@ class ConversationReplyParserTest {
                 Salud
                 """;
 
-        var reply = ConversationReplyParser.parse(answer);
+        var reply = ConversationReplyParser.parse(answer, ES);
 
         assertThat(reply.corrections()).containsExactly(
                 new CorrectionItem("yo soy cansado", "yo estoy cansado", "estado temporal"),
@@ -82,7 +92,7 @@ class ConversationReplyParserTest {
                 Comida
                 """;
 
-        var reply = ConversationReplyParser.parse(answer);
+        var reply = ConversationReplyParser.parse(answer, ES);
 
         assertThat(reply.corrections()).containsExactly(
                 new CorrectionItem("bueno", "buen", "apócope delante del sustantivo"));
@@ -90,14 +100,14 @@ class ConversationReplyParserTest {
 
     @Test
     void parse_lineWithoutExplanation_itemWithNullExplanation() {
-        var reply = ConversationReplyParser.parse("Vale.\n===CORRECCIONES===\nyo sabo → yo sé\n===TEMA===\nVerbos");
+        var reply = ConversationReplyParser.parse("Vale.\n===CORRECCIONES===\nyo sabo → yo sé\n===TEMA===\nVerbos", ES);
 
         assertThat(reply.corrections()).containsExactly(new CorrectionItem("yo sabo", "yo sé", null));
     }
 
     @Test
     void parse_correctionsWithoutTopic_correctionsRunToEnd() {
-        var reply = ConversationReplyParser.parse("Vale.\n===CORRECCIONES===\nyo sabo → yo sé — irregular");
+        var reply = ConversationReplyParser.parse("Vale.\n===CORRECCIONES===\nyo sabo → yo sé — irregular", ES);
 
         assertThat(reply).isEqualTo(new ConversationReply(
                 "Vale.", List.of(new CorrectionItem("yo sabo", "yo sé", "irregular")), null));
@@ -105,51 +115,51 @@ class ConversationReplyParserTest {
 
     @Test
     void parse_messyTopicLine_cleanedToTwoWordsCapitalised() {
-        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\n\n\"«trabajo remoto en equipo».\"");
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\n\n\"«trabajo remoto en equipo».\"", ES);
 
         assertThat(reply.topic()).isEqualTo("Trabajo remoto");
     }
 
     @Test
     void parse_threeWordTopic_dropsDanglingFunctionWord() {
-        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nSoledad en casa");
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nSoledad en casa", ES);
 
         assertThat(reply.topic()).isEqualTo("Soledad");
     }
 
     @Test
     void parse_topicWithPrefixAndEmoji_cleaned() {
-        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nTEMA: 🏖️ vacaciones!");
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nTEMA: 🏖️ vacaciones!", ES);
 
         assertThat(reply.topic()).isEqualTo("Vacaciones");
     }
 
     @Test
     void parse_longTopic_cappedAtThirtyCharacters() {
-        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nElectrodomésticos extraordinariamente");
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nElectrodomésticos extraordinariamente", ES);
 
         assertThat(reply.topic()).hasSizeLessThanOrEqualTo(30).startsWith("Electrodomésticos");
     }
 
     @Test
     void parse_blankTopic_null() {
-        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\n  \n«».");
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\n  \n«».", ES);
 
         assertThat(reply.topic()).isNull();
     }
 
     @Test
     void parse_blocksOnly_returnsPlaceholderSpokenText() {
-        var reply = ConversationReplyParser.parse("===CORRECCIONES===\na → b — c\n===TEMA===\nViajes");
+        var reply = ConversationReplyParser.parse("===CORRECCIONES===\na → b — c\n===TEMA===\nViajes", ES);
 
-        assertThat(reply.spokenText()).isEqualTo(ConversationReplyParser.NO_SPOKEN_TEXT_PLACEHOLDER);
+        assertThat(reply.spokenText()).isEqualTo(ES.spokenPlaceholder());
         assertThat(reply.corrections()).hasSize(1);
         assertThat(reply.topic()).isEqualTo("Viajes");
     }
 
     @Test
     void parse_topicMarkerMidLine_splitsSpokenTextFromTopic() {
-        var reply = ConversationReplyParser.parse("¿Te gusta viajar? ===TEMA=== Viajes");
+        var reply = ConversationReplyParser.parse("¿Te gusta viajar? ===TEMA=== Viajes", ES);
 
         assertThat(reply).isEqualTo(new ConversationReply("¿Te gusta viajar?", List.of(), "Viajes"));
     }
@@ -164,7 +174,7 @@ class ConversationReplyParserTest {
                 Verbos
                 """;
 
-        var reply = ConversationReplyParser.parse(answer);
+        var reply = ConversationReplyParser.parse(answer, ES);
 
         assertThat(reply).isEqualTo(new ConversationReply(
                 "Vale, ¿y después?", List.of(new CorrectionItem("yo sabo", "yo sé", "irregular")), "Verbos"));
@@ -173,7 +183,7 @@ class ConversationReplyParserTest {
     @Test
     void parse_moreNaturalCorrection_stripsLabelFromCorrected() {
         var reply = ConversationReplyParser.parse(
-                "Vale.\n===CORRECCIONES===\nestoy bien → más natural: todo bien — más coloquial\n===TEMA===\nSaludos");
+                "Vale.\n===CORRECCIONES===\nestoy bien → más natural: todo bien — más coloquial\n===TEMA===\nSaludos", ES);
 
         assertThat(reply.corrections()).containsExactly(
                 new CorrectionItem("estoy bien", "todo bien", "más coloquial"));
@@ -181,8 +191,33 @@ class ConversationReplyParserTest {
 
     @Test
     void parse_nullOrEmpty_neverThrows() {
-        assertThat(ConversationReplyParser.parse(null).spokenText())
-                .isEqualTo(ConversationReplyParser.NO_SPOKEN_TEXT_PLACEHOLDER);
-        assertThat(ConversationReplyParser.parse("").corrections()).isEmpty();
+        assertThat(ConversationReplyParser.parse(null, ES).spokenText())
+                .isEqualTo(ES.spokenPlaceholder());
+        assertThat(ConversationReplyParser.parse("", ES).corrections()).isEmpty();
+    }
+
+    @Test
+    void parse_explicitMarkers_splitsOnThoseMarkersOnly() {
+        var reply = ConversationReplyParser.parse("""
+                Nice, and then?
+                **=== Corrections ===**
+                I goed → more natural: I went — irregular past
+                ===TOPIC===
+                Topic: trip of""", OTHER);
+
+        assertThat(reply).isEqualTo(new ConversationReply("Nice, and then?",
+                List.of(new CorrectionItem("I goed", "I went", "irregular past")), "Trip"));
+    }
+
+    @Test
+    void parse_explicitMarkers_ignoresAnotherLanguagesMarkers() {
+        var reply = ConversationReplyParser.parse("Vale.\n===TEMA===\nViajes", OTHER);
+
+        assertThat(reply).isEqualTo(new ConversationReply("Vale.\n===TEMA===\nViajes", List.of(), null));
+    }
+
+    @Test
+    void parse_explicitMarkersBlocksOnly_usesTheirPlaceholder() {
+        assertThat(ConversationReplyParser.parse("===TOPIC===\nWork", OTHER).spokenText()).isEqualTo("Shall we go on?");
     }
 }

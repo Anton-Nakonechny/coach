@@ -29,6 +29,33 @@ class AppConfigTest {
             assertThat(noam.baseUrl()).isEmpty();
             assertThat(noam.profileId()).isEmpty();
             assertThat(noam.userId()).isEmpty();
+            assertThat(noam.languages()).isEmpty();
+        });
+    }
+
+    @Test
+    void noamLanguages_flatIdsOnly_esFallsBackToFlatIdsAndOthersAreBlank() {
+        runner.withPropertyValues("coach.noam.profile-id=p-es", "coach.noam.user-id=u-es").run(context -> {
+            var noam = context.getBean(AppConfig.class).noam();
+            assertThat(noam.profileIdFor("es")).isEqualTo("p-es");
+            assertThat(noam.userIdFor("es")).isEqualTo("u-es");
+            assertThat(noam.profileIdFor("en")).isEmpty();
+            assertThat(noam.userIdFor("en")).isEmpty();
+            assertThat(noam.languageCodes()).containsExactly("es");
+        });
+    }
+
+    @Test
+    void noamLanguages_perLanguageIds_boundAndPreferredOverFlatIds() {
+        runner.withPropertyValues("coach.noam.profile-id=p-es", "coach.noam.user-id=u-es",
+                "coach.noam.languages.en.profile-id=p-en", "coach.noam.languages.en.user-id=u-en",
+                "coach.noam.languages.es.user-id=u-es-2").run(context -> {
+            var noam = context.getBean(AppConfig.class).noam();
+            assertThat(noam.profileIdFor("en")).isEqualTo("p-en");
+            assertThat(noam.userIdFor("en")).isEqualTo("u-en");
+            assertThat(noam.userIdFor("es")).isEqualTo("u-es-2");
+            assertThat(noam.profileIdFor("es")).isEqualTo("p-es");
+            assertThat(noam.languageCodes()).containsExactly("es", "en");
         });
     }
 

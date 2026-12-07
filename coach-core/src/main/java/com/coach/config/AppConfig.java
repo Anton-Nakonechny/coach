@@ -5,6 +5,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * Application configuration bound from {@code coach.*} properties.
@@ -63,17 +65,61 @@ public record AppConfig(
     ) { }
 
     /**
-     * noam vocabulary-platform integration (bound from {@code coach.noam.*}).
+     * noam vocabulary-platform integration (bound from {@code coach.noam.*}). The ids are used only
+     * for anonymous callers (signed-in ones act on their own noam data through their token).
      *
      * @param baseUrl   root of the noam REST API, e.g. http://localhost:8080/api/v1.
-     * @param profileId study profile whose known-set filters study items; hardcoded for v1.
-     * @param userId    owning noam user, used only for server-side write-backs; never sent to the browser.
+     * @param profileId the {@code es} study profile, the fallback for {@code languages.es.profile-id}.
+     * @param userId    the {@code es} owning user, the fallback for {@code languages.es.user-id};
+     *                  used only for server-side write-backs, never sent to the browser.
+     * @param languages per noam study-language code ({@code es}, {@code en}): its legacy ids.
      */
     public record Noam(
             @DefaultValue("") String baseUrl,
             @DefaultValue("") String profileId,
-            @DefaultValue("") String userId
-    ) { }
+            @DefaultValue("") String userId,
+            Map<String, Language> languages
+    ) {
+
+        /** The {@code es} fallback to the flat ids keeps pre-{@code languages} yml files working. */
+        private static final String FALLBACK_LANGUAGE = "es";
+
+        public Noam {
+            languages = languages == null ? Map.of() : Map.copyOf(languages);
+        }
+
+        /** The legacy study-profile id of {@code studyLang}; blank when none is configured. */
+        public String profileIdFor(String studyLang) {
+            var language = languages.get(studyLang);
+            var id = language == null ? "" : language.profileId();
+            return id.isBlank() && FALLBACK_LANGUAGE.equals(studyLang) ? profileId : id;
+        }
+
+        /** The legacy noam user id writing {@code studyLang}'s reviews and states; blank when none is configured. */
+        public String userIdFor(String studyLang) {
+            var language = languages.get(studyLang);
+            var id = language == null ? "" : language.userId();
+            return id.isBlank() && FALLBACK_LANGUAGE.equals(studyLang) ? userId : id;
+        }
+
+        /** Every study-language code with a legacy id: {@code es} (the flat fallback) plus each configured one. */
+        public List<String> languageCodes() {
+            return Stream.concat(Stream.of(FALLBACK_LANGUAGE), languages.keySet().stream().sorted())
+                    .distinct()
+                    .toList();
+        }
+
+        /**
+         * One study language's legacy ids (bound from {@code coach.noam.languages.<code>.*}).
+         *
+         * @param profileId its noam study profile.
+         * @param userId    the noam user owning that profile.
+         */
+        public record Language(
+                @DefaultValue("") String profileId,
+                @DefaultValue("") String userId
+        ) { }
+    }
 
     /**
      * Cross-user admin view (bound from {@code coach.admin.*}).

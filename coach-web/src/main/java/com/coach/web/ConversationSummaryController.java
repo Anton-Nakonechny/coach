@@ -16,11 +16,11 @@ import com.coach.anthropic.ApiMessage;
 import com.coach.anthropic.ClaudeClient;
 import com.coach.anthropic.TextBlock;
 import com.coach.coach.CoachMeta;
-import com.coach.coach.CoachService;
 import com.coach.coach.ConversationSummaryParser;
 import com.coach.coach.InvalidRequestException;
 import com.coach.coach.TranscriptMessage;
-import com.coach.model.CoachType;
+import com.coach.language.LanguageCoach;
+import com.coach.language.LanguageCoaches;
 import com.coach.model.ModelsConfig;
 import com.coach.store.ConversationFolder;
 import com.coach.store.ConversationScope;
@@ -40,14 +40,14 @@ public class ConversationSummaryController {
     private final ClaudeClient claudeClient;
     private final ConversationStore store;
     private final ModelsConfig models;
-    private final CoachService coachService;
+    private final LanguageCoaches languageCoaches;
 
     public ConversationSummaryController(ClaudeClient claudeClient, ConversationStore store,
-                                         ModelsConfig models, CoachService coachService) {
+                                         ModelsConfig models, LanguageCoaches languageCoaches) {
         this.claudeClient = claudeClient;
         this.store = store;
         this.models = models;
-        this.coachService = coachService;
+        this.languageCoaches = languageCoaches;
     }
 
     @PostMapping
@@ -57,28 +57,28 @@ public class ConversationSummaryController {
         var folder = folderOf(user);
         var existing = folder.summary(conversationId);
         if (existing.isPresent()) return existing.get();
-        var isConversation = folder.coachMeta(conversationId)
+        // Any language's 谈 chat can be summarized, in that language.
+        var conversationCoach = folder.coachMeta(conversationId)
                 .map(CoachMeta::coachType)
-                .filter(t -> t == CoachType.SPANISH_CONVERSATION)
-                .isPresent();
+                .flatMap(t -> languageCoaches.forType(t).filter(c -> c.profile().conversationType() == t));
         var messages = folder.loadMessages(conversationId).stream()
                 .map(m -> new TranscriptMessage(m.role().value(), m.content()))
                 .toList();
         if (messages.isEmpty()) throw new ConversationNotFoundException("Conversation not found");
-        if (isConversation)
-            return summarize(folder, conversationId, messages, request);
-        throw new InvalidRequestException("Only a Spanish conversation can be summarized");
+        if (conversationCoach.isPresent())
+            return summarize(conversationCoach.get(), folder, conversationId, messages, request);
+        throw new InvalidRequestException("Only a language conversation can be summarized");
     }
 
-    private ConversationSummary summarize(ConversationFolder folder, String conversationId,
+    private ConversationSummary summarize(LanguageCoach coach, ConversationFolder folder, String conversationId,
                                           List<TranscriptMessage> messages, SummaryRequest request) {
         var model = request == null || request.model() == null ? models.defaultModel() : request.model();
         var effort = request == null ? null : request.effort();
-        var transcript = coachService.conversationTranscript(messages);
+        var transcript = coach.conversationTranscript(messages);
         var answer = claudeClient.generate(model,
                 List.of(new ApiMessage("user", List.of(new TextBlock(transcript)))),
-                effort, CoachService.SPANISH_CONVERSATION_SUMMARY_SYSTEM);
-        var items = ConversationSummaryParser.parse(answer);
+                effort, coach.profile().prompts().conversationSummary());
+        var items = ConversationSummaryParser.parse(answer, coach.profile().markers());
         // Saving it would close the chat for good with nothing to show; the client retries instead.
         if (items.isEmpty()) throw new IllegalStateException("The summary came back empty");
         var summary = new ConversationSummary(items, model.value(), effort, Instant.now().toString());

@@ -15,7 +15,7 @@ async function routeBase(page) {
     await page.route('**/api/conversations', route =>
         route.fulfill({ contentType: 'application/json', body: JSON.stringify([]) }));
     await page.route('**/api/noam/config', route =>
-        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profileId: 'p-1' }) }));
+        route.fulfill({ contentType: 'application/json', body: JSON.stringify({ baseUrl: NOAM_BASE, profiles: { es: 'p-1' } }) }));
 }
 
 // The list is served from a mutable array so a confirmed DELETE can actually remove
@@ -33,7 +33,7 @@ const DOCS = () => ([
 async function enterNoam(page) {
     await page.goto('/');
     await page.waitForLoadState('networkidle');
-    await page.click('button.mode-btn[data-mode="documents"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="documents"]');
     await expect(page.locator('.noam-doc-row')).toHaveCount(2);
 }
 

@@ -4,15 +4,15 @@ const { MODELS_RESPONSE } = require('./fixtures');
 const TRANSLATE_RESPONSE = {
     setId: 'test-set-123',
     items: [
-        { english: 'Cat', hint: 'g···', spanish: 'gato' },
-        { english: 'Dog', hint: 'p····', spanish: 'perro' },
+        { prompt: 'Cat', hint: 'g···', answer: 'gato' },
+        { prompt: 'Dog', hint: 'p····', answer: 'perro' },
     ],
 };
 
 const CHECK_RESPONSE = {
     results: [
-        { english: 'Cat', spanish: 'gato', correct: true, fullHint: false },
-        { english: 'Dog', spanish: 'perro', correct: false, fullHint: false },
+        { prompt: 'Cat', answer: 'gato', correct: true, fullHint: false },
+        { prompt: 'Dog', answer: 'perro', correct: false, fullHint: false },
     ],
 };
 
@@ -33,7 +33,7 @@ test('Comprobar button is hidden after checking answers in 字 mode', async ({ p
     await page.goto('/');
 
     // Switch to Spanish 字 (words) mode by clicking the 字 button
-    await page.click('button.mode-btn[data-mode="words"]');
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
 
     // Wait for the 字 setup message
     await expect(page.locator('.message.assistant').first()).toBeVisible();
