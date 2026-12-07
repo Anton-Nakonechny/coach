@@ -199,6 +199,45 @@ test('applyCoachVisibility_meFails_showsSpanishLine', async ({ page }) => {
     await expect(spanishLine(page)).toBeVisible();
 });
 
+const englishLine = page => page.locator('.language-line[data-language="english"]');
+
+test('applyCoachVisibility_onlyEsEnProfile_hidesEnglishLineShowsSpanish', async ({ page }) => {
+    await routeSignedIn(page, { profiles: [{ profileId: PROFILE_ID, studyLang: 'es', refLang: 'en' }] });
+    await page.goto('/chat.html');
+    await page.waitForLoadState('networkidle');
+
+    await expect(englishLine(page)).toBeHidden();
+    await expect(spanishLine(page)).toBeVisible();
+});
+
+test('applyCoachVisibility_bothProfiles_showsBothLines', async ({ page }) => {
+    await routeSignedIn(page);
+    await page.goto('/chat.html');
+    await page.waitForLoadState('networkidle');
+
+    await expect(englishLine(page)).toBeVisible();
+    await expect(spanishLine(page)).toBeVisible();
+});
+
+test('applyCoachVisibility_enProfileWithOtherRefLang_hidesEnglishLine', async ({ page }) => {
+    await routeSignedIn(page, { profiles: [{ profileId: 'p-en-es', studyLang: 'en', refLang: 'es' }] });
+    await page.goto('/chat.html');
+    await page.waitForLoadState('networkidle');
+
+    await expect(englishLine(page)).toBeHidden();
+});
+
+test('applyCoachVisibility_meFails_showsEnglishLine', async ({ page }) => {
+    await routeSignedIn(page, { profiles: [{ profileId: PROFILE_ID, studyLang: 'es', refLang: 'en' }] });
+    await page.route(`${NOAM_BASE}/me`, route => route.fulfill({
+        status: 500, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: '{}',
+    }));
+    await page.goto('/chat.html');
+    await expect(documentsButton(page)).toBeDisabled();
+
+    await expect(englishLine(page)).toBeVisible();
+});
+
 test('applyCoachVisibility_indexHtmlWithoutLegacyProfile_neverHides', async ({ page }) => {
     await page.route('**/api/models', route => json(route, MODELS_RESPONSE));
     await page.route('**/api/conversations', route => json(route, []));

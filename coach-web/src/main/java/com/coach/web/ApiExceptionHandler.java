@@ -104,6 +104,11 @@ public class ApiExceptionHandler {
         return body(HttpStatus.CONFLICT, ex.getMessage());
     }
 
+    @ExceptionHandler(NoProfileException.class)
+    public ResponseEntity<Map<String, Object>> handleNoProfile(NoProfileException ex) {
+        return body(HttpStatus.FORBIDDEN, ex.getMessage());
+    }
+
     /** An unmapped route (no controller, no static resource) → 404, not the catch-all 500. */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNoResource(NoResourceFoundException ex) {

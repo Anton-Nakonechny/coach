@@ -110,8 +110,44 @@ public record LanguageProfile(
                     Set.of("a", "al", "con", "de", "del", "en", "el", "la", "los", "las", "un", "una",
                             "y", "e", "o", "u", "por", "para", "sin", "sobre", "entre")));
 
+    public static final LanguageProfile ENGLISH = new LanguageProfile(
+            "english",
+            CoachType.ENGLISH,
+            CoachType.ENGLISH_CONVERSATION,
+            "en",
+            "uk",
+            null,
+            "🇬🇧",
+            "English",
+            "Vocabulary",
+            "Conversation",
+            "English",
+            "topics-",
+            new Prompts(
+                    EnglishPrompts.PERSONA,
+                    "Practice topic: %s",
+                    EnglishPrompts.VERDICT_INSTRUCTION,
+                    EnglishPrompts.OPENING_WITH_WORDS,
+                    EnglishPrompts.OPENING_WITH_ATTACHMENT,
+                    EnglishPrompts.WORD_TRANSLATE,
+                    EnglishPrompts.CONVERSATION_PERSONA,
+                    "Start the conversation.",
+                    EnglishPrompts.CONVERSATION_SUMMARY,
+                    "Student",
+                    "Tutor"),
+            new Markers(
+                    "===VERDICT===",
+                    Map.of("CORRECT", "GOOD", "PARTIAL", "HARD", "INCORRECT", "AGAIN"),
+                    "Review complete.",
+                    "Shall we go on?",
+                    "===CORRECTIONS===",
+                    "===TOPIC===",
+                    "more natural",
+                    Set.of("a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for",
+                            "with", "by", "from", "about", "as", "into")));
+
     /** Every language profile, in sidebar order. */
-    public static final List<LanguageProfile> ALL = List.of(SPANISH);
+    public static final List<LanguageProfile> ALL = List.of(SPANISH, ENGLISH);
 
     /** The profile owning {@code type}, as its 語 or its 谈 coach type. */
     public static Optional<LanguageProfile> forType(CoachType type) {

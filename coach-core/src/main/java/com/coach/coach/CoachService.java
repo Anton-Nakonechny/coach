@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -369,7 +370,7 @@ public class CoachService {
             case CHIEF_OPERATING_OFFICER -> COO_PERSONA;
             case CLAUDE_ARCHITECT -> CLAUDE_PERSONA;
             case JAVA -> JAVA_PERSONA;
-            case SPANISH, SPANISH_CONVERSATION, SYSTEM_DESIGN, NONE -> throw new IllegalStateException(
+            case SPANISH, SPANISH_CONVERSATION, ENGLISH, ENGLISH_CONVERSATION, SYSTEM_DESIGN, NONE -> throw new IllegalStateException(
                     "No file-based persona for coach " + meta.coachType());
         };
         String scenarioText = readFile(scenario);
@@ -475,7 +476,8 @@ public class CoachService {
             case CLAUDE_ARCHITECT -> coachesDir.resolve("Claude");
             case JAVA -> coachesDir.resolve("Java");
             case SYSTEM_DESIGN -> coachesDir.resolve("System Design");
-            case SPANISH, SPANISH_CONVERSATION, NONE -> throw new IllegalArgumentException("No coach directory for " + type);
+            case SPANISH, SPANISH_CONVERSATION, ENGLISH, ENGLISH_CONVERSATION, NONE ->
+                    throw new IllegalArgumentException("No coach directory for " + type);
         };
     }
 
@@ -586,9 +588,11 @@ public class CoachService {
      * Match the LLM-translated lines (via {@link SentenceParser}) back to the original
      * input tokens and build {@link WordPair}s.
      *
-     * <p>Matching strategy: normalise the echoed español in each parsed line with
-     * {@link Text#normalizeKey} and look it up in the original token list; fall back to
-     * positional order when no normalised match exists.
+     * <p>Matching strategy: the echoed study-language word of each parsed line may list
+     * spelling variants as {@code (colour | color)}. Each variant is normalised with
+     * {@link Text#normalizeKey} and looked up in the original token list, so the student's own
+     * spelling becomes the target; the line's other variants are kept as accepted
+     * {@link WordPair#variants()}. Falls back to positional order when no spelling matches.
      *
      * @throws IllegalStateException if the LLM output cannot be parsed
      */
@@ -606,9 +610,21 @@ public class CoachService {
         List<WordPair> pairs = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             SentenceItem item = items.get(i);
-            String norm = Text.normalizeKey(item.hint());
-            String original = normToOrig.getOrDefault(norm, tokens.get(i));
-            pairs.add(new WordPair(item.sentence(), original, List.of(), null));
+            List<String> spellings = Arrays.stream(item.hint().split("\\|"))
+                    .map(String::trim)
+                    .filter(s -> s.isEmpty() == false)
+                    .toList();
+            String original = spellings.stream()
+                    .map(s -> normToOrig.get(Text.normalizeKey(s)))
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(tokens.get(i));
+            String originalKey = Text.normalizeKey(original);
+            // A line without a bar has no variants, even when its echo differs from the token.
+            List<String> variants = spellings.size() < 2 ? List.of() : spellings.stream()
+                    .filter(s -> Text.normalizeKey(s).equals(originalKey) == false)
+                    .toList();
+            pairs.add(new WordPair(item.sentence(), original, variants, null));
         }
         return pairs;
     }

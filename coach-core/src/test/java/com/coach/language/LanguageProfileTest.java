@@ -36,4 +36,57 @@ class LanguageProfileTest {
         assertThat(spanish.markers().corrections()).isEqualTo("===CORRECCIONES===");
         assertThat(spanish.markers().topic()).isEqualTo("===TEMA===");
     }
+
+    @Test
+    void forType_english_englishProfile() {
+        assertThat(LanguageProfile.forType(CoachType.ENGLISH)).contains(LanguageProfile.ENGLISH);
+    }
+
+    @Test
+    void forType_englishConversation_englishProfile() {
+        assertThat(LanguageProfile.forType(CoachType.ENGLISH_CONVERSATION)).contains(LanguageProfile.ENGLISH);
+    }
+
+    @Test
+    void all_spanishThenEnglish() {
+        assertThat(LanguageProfile.ALL).containsExactly(LanguageProfile.SPANISH, LanguageProfile.ENGLISH);
+    }
+
+    @Test
+    void english_codesLabelsAndMarkers() {
+        var english = LanguageProfile.ENGLISH;
+
+        assertThat(english.key()).isEqualTo("english");
+        assertThat(english.coachType()).isEqualTo(CoachType.ENGLISH);
+        assertThat(english.conversationType()).isEqualTo(CoachType.ENGLISH_CONVERSATION);
+        assertThat(english.studyLang()).isEqualTo("en");
+        assertThat(english.refLang()).isEqualTo("uk");
+        assertThat(english.region()).isNull();
+        assertThat(english.flag()).isEqualTo("🇬🇧");
+        assertThat(english.label()).isEqualTo("English");
+        assertThat(english.vocabularyLabel()).isEqualTo("Vocabulary");
+        assertThat(english.conversationLabel()).isEqualTo("Conversation");
+        assertThat(english.topicsDir()).isEqualTo("English");
+        assertThat(english.topicFilePrefix()).isEqualTo("topics-");
+        assertThat(english.markers().verdict()).isEqualTo("===VERDICT===");
+        assertThat(english.markers().grades())
+                .containsEntry("CORRECT", "GOOD").containsEntry("PARTIAL", "HARD").containsEntry("INCORRECT", "AGAIN");
+        assertThat(english.markers().verdictPlaceholder()).isEqualTo("Review complete.");
+        assertThat(english.markers().corrections()).isEqualTo("===CORRECTIONS===");
+        assertThat(english.markers().topic()).isEqualTo("===TOPIC===");
+    }
+
+    @Test
+    void english_promptsUseItsOwnMarkersNotSpanishOnes() {
+        var prompts = LanguageProfile.ENGLISH.prompts();
+
+        assertThat(prompts.verdictInstruction()).contains("===VERDICT===", "CORRECT", "PARTIAL", "INCORRECT")
+                .doesNotContain("EVALUACIÓN");
+        assertThat(prompts.conversationPersona()).contains("===CORRECTIONS===", "===TOPIC===", "more natural:")
+                .doesNotContain("CORRECCIONES", "TEMA");
+        assertThat(prompts.conversationSummary()).contains("===CORRECTIONS===", "→", "—");
+        assertThat(prompts.conversationOpening()).isEqualTo("Start the conversation.");
+        assertThat(prompts.studentLabel()).isEqualTo("Student");
+        assertThat(prompts.tutorLabel()).isEqualTo("Tutor");
+    }
 }

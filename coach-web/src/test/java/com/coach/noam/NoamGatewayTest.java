@@ -2,7 +2,6 @@ package com.coach.noam;
 
 import com.coach.config.AppConfig;
 import com.coach.language.LanguageProfile;
-import com.coach.model.CoachType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
@@ -44,10 +43,8 @@ class NoamGatewayTest {
 
     private static final LanguageProfile ES = LanguageProfile.SPANISH;
 
-    /** A second study language (en, glossed in uk, no region) to prove nothing is hardcoded to es. */
-    private static final LanguageProfile EN_UK = new LanguageProfile("english", CoachType.NONE, CoachType.NONE,
-            "en", "uk", null, "🇬🇧", "English", "Vocabulary", "Conversation", "English", "topics-",
-            ES.prompts(), ES.markers());
+    /** The second study language (en, glossed in uk, no region), proving nothing is hardcoded to es. */
+    private static final LanguageProfile EN_UK = LanguageProfile.ENGLISH;
 
     private record RecordedRequest(String method, String path, String query, JsonNode body, String authorization) { }
 

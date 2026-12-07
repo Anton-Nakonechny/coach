@@ -1,6 +1,6 @@
 ---
 paths:
-  - "coach-core/src/main/java/com/coach/{coach,word}/**"
+  - "coach-core/src/main/java/com/coach/{coach,word,language}/**"
   - "coach-web/src/main/java/com/coach/{noam,web}/**"
   - "coach-web/src/main/resources/static/*.js"
   - "coach-web/src/test/java/com/coach/noam/**"
@@ -8,13 +8,63 @@ paths:
   - "e2e/**"
 ---
 
-# Español (語 / 字 / 文) and the noam integration
+# Language coaches (Español, English) and the noam integration
 
-Everything specific to the Español coach and to **noam**, the sibling
+Everything specific to the language coaches and to **noam**, the sibling
 vocabulary-platform repo (REST API at `http://localhost:8080/api/v1` in dev, checked
 out at `../noam` with the authoritative wire contract in `contracts/openapi.yaml`).
 The rest of the coach flows — personas, CLAUDE_ARCHITECT, the MCP prompts — are in
 the root `CLAUDE.md` and do not need any of this.
+
+## Language coaches (`com.coach.language`, coach-core)
+
+Español and English are two instances of one abstraction; the sections below describe the
+modes through Español, and English behaves identically unless noted.
+
+- **`LanguageProfile`** — a record holding everything that differs, as data: `key` (URL key),
+  `coachType` (語/字/文) + `conversationType` (谈), noam `studyLang`/`refLang`/`region`, sidebar
+  `flag`/`label`/`vocabularyLabel`/`conversationLabel`, `topicsDir` + `topicFilePrefix`, nested
+  `Prompts` (every prompt text) and `Markers` (verdict/corrections/topic markers, grade words,
+  placeholders, `more natural` label, dangling topic words). Static constants `SPANISH`
+  (texts in `SpanishPrompts`) and `ENGLISH` (`EnglishPrompts`); `ALL` is sidebar order.
+  Changing a profile's markers breaks parsing of its already-persisted 谈 history.
+- **`LanguageCoach`** — interface, abstract `profile()` plus default `start` (topic validation),
+  `startConversation`, `topics` (`<prefix><level>.txt` files → `TopicSection`s), `openingPrompt`,
+  `systemPrompt(meta, verdicts)`, `conversationTranscript`, `matches` (normalised target or any
+  variant). `SpanishCoach` / `EnglishCoach` are `@Component`s that only return their profile.
+  **`LanguageCoaches`** is the registry (`forType`, `forKey`, `forStudyLang`, `all`).
+- **Parsers take `Markers`**: `VerdictParser`, `ConversationReplyParser`, `ConversationSummaryParser`.
+- **Routes are per language**: `/api/{language}/words/{translate,seed,check}`
+  (`LanguageWordController`), `GET /api/coaches/{key}/topics`; an unknown key → 404.
+  `POST /api/noam/lexeme-states` takes an optional `language` (studyLang code, default `es`;
+  unknown → 400). `GET /api/noam/config` → `{baseUrl, profiles:{es, en?}}`.
+- **English** (`english` / `english-conversation`, 🇬🇧, sidebar `#4F7FE0`): a Ukrainian speaker
+  learning English, `studyLang=en, refLang=uk`, no region, topics `coaches/English/topics-b1.txt`
+  + `topics-b2.txt`. 語 gives Ukrainian sentences with English hints and corrects in English;
+  verdict block `===VERDICT===` with `CORRECT|PARTIAL|INCORRECT`. 谈 markers `===CORRECTIONS===` /
+  `===TOPIC===`, opening "Start the conversation.", transcript `Student:`/`Tutor:`, speech `en-GB`.
+  UK and US spelling both count: the 字 translate prompt emits `(colour | color) колір`, and
+  `CoachService.pairTranslations` splits a barred hint into the student's own spelling (the
+  target) plus `WordPair.variants`, which `matches` accepts as GOOD. A line without a bar has no
+  variants (Spanish never emits one).
+- **Per-language noam config**: `coach.noam.languages.<code>.{profile-id,user-id}`; the flat
+  `profile-id`/`user-id` are the `es` fallback. Legacy English writes use profile `…0004` /
+  user `…0003` (see `application.yml.example`).
+- **Profile gate**: `NoamGateway.profileStatus(caller, profile)` → `PRESENT | ABSENT | UNKNOWN`,
+  cached per token and language. A Token caller is `PRESENT` only when `/me` has a profile with
+  that `studyLang` **and** `refLang`; Legacy is `PRESENT` when `/documents?language=<code>`
+  answers; blank config / unreachable / non-2xx → `UNKNOWN`. `isAvailable(caller, profile)` is
+  `== PRESENT`. `ChatController` rejects *starting* a 語 or 谈 chat with **403 "No <label> study
+  profile in noam"** (`NoProfileException`) for a Token caller whose status is `ABSENT`;
+  UNKNOWN, Legacy callers and continuing turns are never gated.
+- **Client**: a `LANGUAGES` map in `script.js` (`key`, `slug`, `convSlug`, `locale`, `noamLang`,
+  `refLang`, `cssClass`, `strings` — all UI chrome in the language studied, 文 texts included);
+  `lang()` / `t(key, …)` read the line in front. Markup is one `.language-line[data-language]`
+  (radio + `.language-mode-toggle`) per language in **both** pages. On chat.html,
+  `applyCoachVisibility()` (noam.js) hides a line whose studyLang+refLang profile is missing from
+  `/me` (a `/me` 404 hides every line); a failed/unknown answer or sign-out shows all lines.
+  index.html never hides a line. e2e: `english-coach.spec.js`; per-profile visibility in
+  `noam-bearer.spec.js`.
 
 Three Español modes share one `SPANISH` coach type: **語** sentence practice (the only
 persisted one), **字** word quizzes, and **文** documents sourced from noam. A fourth glyph,
@@ -34,15 +84,15 @@ on commas/newlines (dash-comment stripped per line before the comma split), trim
 `·` (U+00B7), preserves spaces. `pairTranslations` calls `SentenceParser`
 on the LLM output and matches echoed español back to the original tokens via
 `normalizeKey` with positional fallback. `WORD_TRANSLATE_SYSTEM` drives the
-translate step. Routes: `POST /api/spanish/words/translate` → `SpanishWordController`
-(returns `{setId, items:[{english,hint,spanish}]}` — the full `spanish` ships so the
-client can reveal it when the user clicks the hint icon); `POST /api/spanish/words/check`
+translate step. Routes: `POST /api/{language}/words/translate` → `LanguageWordController`
+(returns `{setId, items:[{prompt,hint,answer}]}` — the full `answer` ships so the
+client can reveal it when the user clicks the hint icon); `POST /api/{language}/words/check`
 takes `{setId,answers,hintsUsed}` and grades by index (case/accent-insensitive, no LLM),
-returning `{results:[{english,spanish,correct,fullHint}]}`. Client tri-state: green =
+returning `{results:[{prompt,answer,correct,fullHint}]}`. Client tri-state: green =
 correct & no hint, yellow = correct but full hint, red = wrong; the review set carried
 into the next practice = red ∪ yellow (only clean-correct words drop). Neither endpoint
 writes JSONL or meta.json. `/translate` also backfills each pair's `WordPair.lexemeId`:
-`SpanishWordController.withLexemeIds` upserts the whole batch in noam via
+`LanguageWordController.withLexemeIds` upserts the whole batch in noam via
 `NoamGateway.createLexemes` before the shuffle (so pairs and drafts stay positionally
 aligned), skipped entirely — not even an HTTP call — when `noamGateway.isAvailable()` is
 false. This is why a **hand-typed** 字 quiz now reports grades to noam on `/check` just
@@ -66,12 +116,12 @@ verdict-only reply (nothing left after stripping) falls back to a placeholder
 ("Revisión completada.") since persisting empty content would brick the next
 Anthropic turn. `ChatController` persists and returns only the stripped answer — the
 block itself never reaches storage or the client, which is why T17 needed no frontend
-change. Stripped verdicts go to `noam/SpanishReviewReporter`: each verdict's
+change. Stripped verdicts go to `noam/LanguageReviewReporter`: each verdict's
 comma-separated hint words are split and deduped across the whole turn by
 `Text.normalizeKey`, the *worst* grade winning a repeat (`AGAIN` < `HARD` < `GOOD`);
 the surviving words are upserted via `NoamGateway.createLexemes` and one review is
 posted per resulting lexeme id via `recordReview` (`source: EXAM`) — a noam failure is
-logged and swallowed per word, the same pattern as `SpanishWordController`'s own
+logged and swallowed per word, the same pattern as `LanguageWordController`'s own
 review posting. With noam unconfigured or unreachable, 語 behaves exactly as it did
 before T17, system prompt included.
 ### 文 documents mode (noam-sourced, ephemeral)
@@ -83,15 +133,15 @@ documents, plus upload and per-document delete; Cola tab — the profile's
 spaced-repetition study queue) →
 a per-document/per-queue study-item list with study/known/ignored triage → Proceed
 flushes the triage marks to noam, then seeds a 字 quiz straight from the checked
-items' own noam translations via `POST /api/spanish/words/seed` (no LLM call —
-`SpanishWordController.seed` builds `WordPair`s from client-supplied
-`{lexemeId, spanish, english}` triples) → grades post back to noam on `/check` → a
+items' own noam translations via `POST /api/{language}/words/seed` (no LLM call —
+`LanguageWordController.seed` builds `WordPair`s from client-supplied
+`{lexemeId, term, gloss}` triples) → grades post back to noam on `/check` → a
 topic screen (the same grid `enterTopicSetup` uses) → 語 sentence practice on the
 missed words only. `WordPair` carries a nullable `lexemeId` (noam's lexeme id — null
 only when a hand-typed list's own backfill above also came up empty, e.g. noam
 unavailable); ids live only in `WordSetStore` — 文 mode writes no JSONL
 and no `.meta.json` sidecar, and nothing is persisted until a 語 chat is actually
-started afterwards. Grading (`SpanishWordController.grade()`): correct with no hint
+started afterwards. Grading (`LanguageWordController.grade()`): correct with no hint
 → `GOOD`, correct with the full hint revealed → `HARD`, wrong → `AGAIN`; every
 graded `/check` call posts one review per lexeme-bearing word to noam via
 `NoamGateway.recordReview` (`source: EXAM`), including re-quizzes — a noam outage
@@ -220,7 +270,7 @@ sidecar; archiving a summarized chat writes `archive/<id>.zip` with both files. 
   idempotent upsert keyed on `(language, type, canonicalKey)`, so callers never persist
   ids to dedupe; `refLanguage` is `"en"` exactly when a draft carries an English gloss and
   omitted otherwise, because noam rejects an item with a `translation` but no
-  `refLanguage` — `SpanishWordController`'s drafts carry one, `SpanishReviewReporter`'s
+  `refLanguage` — `LanguageWordController`'s drafts carry one, `LanguageReviewReporter`'s
   verdict drafts never do, so noam auto-fills their gloss with a cheap LLM call under its
   own default ref language; `contextSentence` is omitted, which is not free — noam feeds
   it to that auto-fill to disambiguate the sense, so verdict words get a context-free
@@ -243,10 +293,10 @@ sidecar; archiving a summarized chat writes `archive/<id>.zip` with both files. 
   "no id for this word" rather than surfacing an error to the user.
 ## Testing
 
-`NoamGateway`'s default `isAvailable(caller) == false` (Mockito's stock boolean answer,
+`NoamGateway`'s default `isAvailable(caller, profile) == false` (Mockito's stock boolean answer,
 unstubbed) is what keeps the pre-existing Spanish tests in `ChatApiTest` on their old,
 noam-free paths; a test exercising T14–T17 behavior must
-`when(noamGateway.isAvailable(any())).thenReturn(true)` explicitly.
+`when(noamGateway.isAvailable(any(), any())).thenReturn(true)` explicitly.
 
 `noam/NoamGatewayTest` is Mockito-free — an in-process
 `com.sun.net.httpserver.HttpServer`, mirroring `DocFetchGatewayTest`'s pattern.

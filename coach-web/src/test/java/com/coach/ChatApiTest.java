@@ -24,6 +24,7 @@ import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
 import com.coach.noam.NoamUnauthorizedException;
 import com.coach.noam.NoamUnavailableException;
+import com.coach.noam.ProfileStatus;
 import com.coach.store.ConversationStore;
 import com.coach.word.WordPair;
 import com.coach.word.WordSetStore;
@@ -91,6 +92,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static com.coach.language.LanguageProfile.ENGLISH;
 
 /**
  * Black-box end-to-end tests of the Coach HTTP contract — Java port of
@@ -4848,6 +4850,284 @@ class ChatApiTest {
         var found = adminGet("/api/admin/users/" + USER_U + "/conversations/" + cid + "/summary");
 
         assertThat(found.get("items")).hasSize(2);
+    }
+
+    // ── English coach: the twin of Español on the shared LanguageCoach abstraction ── //
+
+    private static void writeEnglishTopics(String... topics) throws IOException {
+        var dir = Files.createDirectories(COACHES_DIR.resolve("English"));
+        Files.writeString(dir.resolve("topics-b1.txt"), String.join("\n", topics), UTF_8);
+    }
+
+    /** New-English-chat body; topic omitted when null. */
+    private static Map<String, Object> englishBody(String topic, String words) {
+        Map<String, Object> body = chatBody(words != null ? words : "", "sonnet-4-6", null, null);
+        body.put("coachType", "english");
+        if (topic != null) body.put("topic", topic);
+        return body;
+    }
+
+    private static final String ENGLISH_OPENING = "Hi! How's your day going?\n===TOPIC===\nGreeting";
+
+    /** Starts an English 谈 chat whose opening reply is {@link #ENGLISH_OPENING}; returns its id. */
+    private String startEnglishConversation() {
+        queueText(ENGLISH_OPENING);
+        return json(postChat(coachBody("english-conversation"))).get("conversationId").asText();
+    }
+
+    @Test
+    void englishTopics_endpoint_returnsB1AndB2Sections() throws IOException {
+        var dir = Files.createDirectories(COACHES_DIR.resolve("English"));
+        Files.writeString(dir.resolve("topics-b1.txt"), "Present perfect\n\nUsed to", UTF_8);
+        Files.writeString(dir.resolve("topics-b2.txt"), "Mixed conditionals", UTF_8);
+
+        var body = json(rest.getForEntity(url("/api/coaches/english/topics"), String.class));
+
+        assertThat(body).hasSize(2);
+        assertThat(body.get(0).get("level").asText()).isEqualTo("B1");
+        assertThat(body.get(0).get("topics").get(1).asText()).isEqualTo("Used to");
+        assertThat(body.get(1).get("level").asText()).isEqualTo("B2");
+        assertThat(body.get(1).get("topics").get(0).asText()).isEqualTo("Mixed conditionals");
+    }
+
+    @Test
+    void chat_startEnglishWithTopic_persistsMetaAndSendsEnglishPersona() throws IOException {
+        writeEnglishTopics("Present perfect");
+        queueText("(borrow) Я вже позичив цю книжку.");
+
+        var resp = postChat(englishBody("Present perfect", "borrow, colour"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var cid = json(resp).get("conversationId").asText();
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).startsWith(ENGLISH.prompts().persona())
+                .contains("Practice topic: Present perfect").doesNotContain("===VERDICT===");
+        assertThat(textOf(call.messages().get(0))).contains("«Present perfect»", "borrow, colour", "Ukrainian");
+        var meta = mapper.readTree(Files.readString(CONV_DIR.resolve(cid + ".meta.json")));
+        assertThat(meta.get("coachType").asText()).isEqualTo("english");
+        assertThat(meta.get("topic").asText()).isEqualTo("Present perfect");
+        assertThat(json(resp).get("sentences")).hasSize(1);
+    }
+
+    @Test
+    void conversations_englishChats_previewHasBritishFlag() throws IOException {
+        writeEnglishTopics("Present perfect");
+        queueText("(borrow) Я вже позичив цю книжку.");
+        postChat(englishBody("Present perfect", "borrow"));
+        queueText("(colour) Який твій улюблений колір?");
+        postChat(englishBody(null, "colour"));
+
+        var items = json(rest.getForEntity(url("/api/conversations"), String.class));
+
+        var previews = new ArrayList<String>();
+        items.forEach(i -> previews.add(i.get("preview").asText()));
+        assertThat(previews).containsExactlyInAnyOrder("🇬🇧 English · Present perfect", "🇬🇧 English · Vocabulary");
+        items.forEach(i -> assertThat(i.get("coachType").asText()).isEqualTo("english"));
+    }
+
+    @Test
+    void chat_startEnglish_unknownTopic_returns400() throws IOException {
+        writeEnglishTopics("Present perfect");
+
+        var resp = postChat(englishBody("Ser y estar", "borrow"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(gatewayCalls).isEmpty();
+    }
+
+    @Test
+    void chat_englishVerdicts_reportReviewsUnderEnglishProfile() throws IOException {
+        writeEnglishTopics("Present perfect");
+        when(noamGateway.isAvailable(any(), any())).thenReturn(true);
+        queueText("(borrow) s1\n(colour) s2");
+        var cid = json(postChat(englishBody("Present perfect", "borrow, colour"))).get("conversationId").asText();
+        assertThat(gatewayCalls.get(0).system()).contains("===VERDICT===");
+
+        when(noamGateway.createLexemes(any(), any())).thenReturn(List.of("lex-borrow", "lex-colour"));
+        queueText("Good job.\n\n===VERDICT===\n(borrow) CORRECT\n(colour) INCORRECT");
+        var resp = json(postChat(chatBody("My translations.", "sonnet-4-6", null, cid)));
+
+        assertThat(resp.get("answer").asText()).isEqualTo("Good job.");
+        verify(noamGateway).createLexemes(ENGLISH, List.of(
+                new LexemeDraft("borrow", null), new LexemeDraft("colour", null)));
+        verify(noamGateway).recordReview(eq(LEGACY), eq(ENGLISH), eq("lex-borrow"), eq("GOOD"));
+        verify(noamGateway).recordReview(eq(LEGACY), eq(ENGLISH), eq("lex-colour"), eq("AGAIN"));
+    }
+
+    @Test
+    void englishWordsTranslate_variantSyntax_splitsIntoPromptAnswerAndVariant() {
+        when(noamGateway.isAvailable(any(), any())).thenReturn(true);
+        when(noamGateway.createLexemes(any(), any())).thenReturn(List.of("lex-colour", "lex-borrow"));
+        queueText("(colour | color) колір\n(borrow) позичати");
+
+        var resp = rest.postForEntity(url("/api/english/words/translate"),
+                Map.of("words", "colour, borrow"), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var answerByPrompt = new HashMap<String, String>();
+        json(resp).get("items").forEach(i -> answerByPrompt.put(i.get("prompt").asText(), i.get("answer").asText()));
+        assertThat(answerByPrompt).containsExactlyInAnyOrderEntriesOf(Map.of("колір", "colour", "позичати", "borrow"));
+        assertThat(gatewayCalls.get(0).system()).isEqualTo(ENGLISH.prompts().wordTranslate());
+        verify(noamGateway).createLexemes(ENGLISH, List.of(
+                new LexemeDraft("colour", "колір"), new LexemeDraft("borrow", "позичати")));
+    }
+
+    @Test
+    void englishWordsTranslate_typedVariant_keepsTypedSpellingAsAnswer() {
+        queueText("(colour | color) колір");
+
+        var resp = rest.postForEntity(url("/api/english/words/translate"), Map.of("words", "color"), String.class);
+
+        assertThat(json(resp).get("items").get(0).get("answer").asText()).isEqualTo("color");
+    }
+
+    @Test
+    void englishWordsCheck_variantSpelling_gradedCorrect() {
+        queueText("(colour | color) колір");
+        var setId = json(rest.postForEntity(url("/api/english/words/translate"),
+                Map.of("words", "colour"), String.class)).get("setId").asText();
+
+        var resp = json(rest.postForEntity(url("/api/english/words/check"),
+                Map.of("setId", setId, "answers", List.of("color"), "hintsUsed", List.of(false)), String.class));
+
+        assertThat(resp.get("results").get(0).get("correct").asBoolean()).isTrue();
+        assertThat(resp.get("results").get(0).get("answer").asText()).isEqualTo("colour");
+    }
+
+    @Test
+    void englishWordsSeed_mintsSetFromTermsAndGlosses_reviewsUnderEnglishProfile() {
+        var items = List.of(Map.<String, Object>of("lexemeId", "lex-1", "term", "borrow", "gloss", "позичати"));
+        var seed = json(rest.postForEntity(url("/api/english/words/seed"), Map.of("items", items), String.class));
+        assertThat(seed.get("items").get(0).get("prompt").asText()).isEqualTo("позичати");
+        assertThat(seed.get("items").get(0).get("answer").asText()).isEqualTo("borrow");
+
+        rest.postForEntity(url("/api/english/words/check"), Map.of("setId", seed.get("setId").asText(),
+                "answers", List.of("borrow"), "hintsUsed", List.of(false)), String.class);
+
+        verify(noamGateway).recordReview(eq(LEGACY), eq(ENGLISH), eq("lex-1"), eq("GOOD"));
+        verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void lexemeStates_languageEn_forwardsWithEnglishProfile() {
+        var body = Map.of("lexemeIds", List.of("id1"), "state", "KNOWN", "language", "en");
+
+        var response = rest.postForEntity(url("/api/noam/lexeme-states"), body, String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+        verify(noamGateway).setLexemeStates(eq(LEGACY), eq(ENGLISH), eq(List.of("id1")), eq("KNOWN"));
+    }
+
+    @Test
+    void chat_startEnglishConversation_opensWithEnglishPersona() {
+        queueText(ENGLISH_OPENING);
+
+        var resp = postChat(coachBody("english-conversation"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp).get("answer").asText()).isEqualTo("Hi! How's your day going?");
+        assertThat(json(resp).get("corrections")).isEmpty();
+        var call = gatewayCalls.get(0);
+        assertThat(call.system()).isEqualTo(ENGLISH.prompts().conversationPersona());
+        assertThat(textOf(call.messages().get(0))).isEqualTo("Start the conversation.");
+        assertThat(firstPreview()).isEqualTo("🇬🇧 Conversation");
+    }
+
+    @Test
+    void chat_englishConversationReplies_parseCorrectionsAndCaptureTopic() {
+        var cid = startEnglishConversation();
+        var first = converse(cid, "Yesterday I have went to work",
+                "Nice! How long does it take?\n===CORRECTIONS===\n"
+                        + "I have went → I went — past simple with yesterday\n===TOPIC===\nCommuting");
+        converse(cid, "One hour", "Long!\n===TOPIC===\nCommuting");
+        assertThat(firstPreview()).isEqualTo("🇬🇧 Conversation");
+
+        converse(cid, "By train", "Comfortable?\n===TOPIC===\nCommuting");
+
+        assertThat(first.get("answer").asText()).isEqualTo("Nice! How long does it take?");
+        assertThat(first.get("corrections").get(0).get("original").asText()).isEqualTo("I have went");
+        assertThat(first.get("corrections").get(0).get("corrected").asText()).isEqualTo("I went");
+        assertThat(firstPreview()).isEqualTo("🇬🇧 🎤 Commuting");
+    }
+
+    @Test
+    void summary_englishConversation_usesEnglishPromptAndLabels() {
+        var cid = startEnglishConversation();
+        converse(cid, "I have went", "Ok.\n===CORRECTIONS===\nI have went → I went — past simple\n===TOPIC===\nWork");
+        queueText("I have went → I went");
+
+        var resp = postSummary(cid);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(json(resp).get("items").get(0).get("phrase").asText()).isEqualTo("I went");
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(ENGLISH.prompts().conversationSummary());
+        assertThat(textOf(call.messages().get(0))).contains("Student: I have went", "Tutor: Ok.")
+                .doesNotContain("Start the conversation.");
+    }
+
+    // ── Start gate: a signed-in caller whose noam profile is confirmed absent can't start a chat ── //
+
+    @Test
+    void chat_startEnglish_tokenCallerProfileAbsent_returns403AndLeavesNothing() throws IOException {
+        writeEnglishTopics("Present perfect");
+        when(noamGateway.profileStatus(new NoamCaller.Token(TOKEN_U), ENGLISH))
+                .thenReturn(ProfileStatus.ABSENT);
+
+        var practice = postChatAs(TOKEN_U, englishBody("Present perfect", "borrow"));
+        var conversation = postChatAs(TOKEN_U, coachBody("english-conversation"));
+
+        assertThat(practice.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(json(practice).get("message").asText()).isEqualTo("No English study profile in noam");
+        assertThat(conversation.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(gatewayCalls).isEmpty();
+        assertThat(fileNames(userDir(USER_U))).allMatch(name -> name.equals("user.json"));
+    }
+
+    @Test
+    void chat_startEnglish_tokenCallerProfileUnknown_allowed() throws IOException {
+        writeEnglishTopics("Present perfect");
+        when(noamGateway.profileStatus(any(), any())).thenReturn(ProfileStatus.UNKNOWN);
+        queueText("(borrow) s1");
+
+        var resp = postChatAs(TOKEN_U, englishBody("Present perfect", "borrow"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void chat_startEnglish_legacyCaller_neverGated() throws IOException {
+        writeEnglishTopics("Present perfect");
+        when(noamGateway.profileStatus(any(), any())).thenReturn(ProfileStatus.ABSENT);
+        queueText("(borrow) s1");
+
+        var resp = postChat(englishBody("Present perfect", "borrow"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void chat_continueEnglish_tokenCallerProfileAbsent_allowed() throws IOException {
+        writeEnglishTopics("Present perfect");
+        queueText("(borrow) s1");
+        var cid = json(postChatAs(TOKEN_U, englishBody("Present perfect", "borrow"))).get("conversationId").asText();
+        when(noamGateway.profileStatus(any(), any())).thenReturn(ProfileStatus.ABSENT);
+        queueText("Good.");
+
+        var resp = postChatAs(TOKEN_U, chatBody("My translation.", "sonnet-4-6", null, cid));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void chat_startSpanish_tokenCallerProfileAbsent_returns403() throws IOException {
+        writeSpanishTopics("Ser y estar");
+        when(noamGateway.profileStatus(new NoamCaller.Token(TOKEN_U), SPANISH)).thenReturn(ProfileStatus.ABSENT);
+
+        var resp = postChatAs(TOKEN_U, spanishBody("Ser y estar", "caber"));
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(json(resp).get("message").asText()).isEqualTo("No Español study profile in noam");
     }
 
     private void restoreGatewayAnswer() {

@@ -17,6 +17,7 @@ import com.coach.model.ModelKey;
 import com.coach.model.ModelsConfig;
 import com.coach.noam.NoamCaller;
 import com.coach.noam.NoamGateway;
+import com.coach.noam.ProfileStatus;
 import com.coach.noam.LanguageReviewReporter;
 import com.coach.store.ConversationFolder;
 import com.coach.store.ConversationScope;
@@ -173,6 +174,11 @@ public class ChatController {
         } else if (!StringUtils.hasText(message) && files.isEmpty()) {
             throw new InvalidRequestException("message must not be blank");
         }
+        // A signed-in caller can't start a language chat noam confirms they have no profile for;
+        // UNKNOWN (noam down) and anonymous callers are let through.
+        if (startedLanguage.isPresent() && caller instanceof NoamCaller.Token
+                && noamGateway.profileStatus(caller, startedLanguage.get().profile()) == ProfileStatus.ABSENT)
+            throw new NoProfileException("No " + startedLanguage.get().profile().label() + " study profile in noam");
         // A signed-in user may only continue a conversation of their own folder.
         if (scope instanceof ConversationScope.User && StringUtils.hasText(request.conversationId())
                 && !folder.exists(request.conversationId()))
