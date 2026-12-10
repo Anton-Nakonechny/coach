@@ -245,10 +245,12 @@ byte-identical to the plain persona. The summary POST's `forgiving` likewise app
 `conversationSummaryForgiving()` (≤ 10 most important meaning-breaking corrections, garbling skipped;
 `expression — meaning` lines stay uncapped); an existing summary is still returned as is. Client:
 a 😌 checkbox beside 🎤/🔊 (visible exactly when the mic is), a per-language localStorage pref
-`coach.voice.forgiving.<es|en>` (default es off, en on), sent with every 谈 turn and with the
-summary POST. Alongside it, an in-memory 15:00 session countdown right of Send starts on the first
-real user message; at 00:00 with an empty input it opens the summary confirm modal, and Cancel
-re-arms it for 5:00.
+`coach.voice.forgiving.<es|en>` (default es off, en on; an in-memory copy wins when storage
+refuses), sent with every 谈 turn and with the summary POST — but only while the mic is supported,
+so a hidden checkbox never applies a stale pref. Alongside it, an in-memory 15:00 session countdown
+right of Send starts once the first real user message is answered (a failed send doesn't start it);
+at 00:00 with an empty input, no reply pending and the mic closed it opens the summary confirm
+modal, and Cancel re-arms it for 5:00.
 
 **Summary (📋✓ button).** After the confirm modal, `POST /api/conversations/{id}/summary`
 (`web/ConversationSummaryController`, body `{model?, effort?, forgiving?}`) makes one extra LLM call: the whole

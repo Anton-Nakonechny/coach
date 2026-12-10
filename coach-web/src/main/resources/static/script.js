@@ -493,10 +493,13 @@ function voiceLocale() {
 
 // 😌 Forgiving mode: a global per-language pref (like voice.js's autoSpeak), sent with every
 // 谈 turn and with the summary. Nothing saved → on for English, off for Spanish.
+// A choice made on this page wins over storage, so a refused write is still honoured here.
 const FORGIVING_DEFAULTS = { es: false, en: true };
 const forgivingKey = language => `coach.voice.forgiving.${language.noamLang}`;
+const forgivingThisPage = {};   // noamLang → boolean, set by the checkbox
 
 function forgivingPref(language) {
+    if (language.noamLang in forgivingThisPage) return forgivingThisPage[language.noamLang];
     try {
         const saved = localStorage.getItem(forgivingKey(language));
         if (saved !== null) return saved === 'true';
@@ -505,7 +508,14 @@ function forgivingPref(language) {
 }
 
 function setForgivingPref(language, on) {
+    forgivingThisPage[language.noamLang] = on;
     try { localStorage.setItem(forgivingKey(language), String(on)); } catch { /* kept for this page only */ }
+}
+
+// Sent only while the 😌 checkbox can show (it follows the mic): without speech
+// recognition the user never sees the pref, so a stale stored one must not apply.
+function forgivingField(language) {
+    return voice?.supported ? { forgiving: forgivingPref(language) } : {};
 }
 
 function stopVoice() {
@@ -601,13 +611,14 @@ function toggleListening() {
             if (listening !== session) return;
             listening = null;
             micButton.classList.remove('connecting', 'listening');
+            maybeAutoSummarise();   // an expired session waited for the mic to close
         },
     });
 }
 
 // ── 谈 session timer (⏱) ───────────────────────────────────────
-// A gentle end to a spoken session: 15:00 from the first message sent in the open 谈 chat,
-// then the summary modal opens by itself once the input box is empty. Cancel re-arms it for
+// A gentle end to a spoken session: 15:00 from the first answered message in the open 谈 chat,
+// then the summary modal opens by itself once the input box is empty and the mic is closed. Cancel re-arms it for
 // 5:00, forever. In memory only — a reload or another chat drops it until the next send.
 // The deadline is wall-clock, so a throttled background tab or a pending reply can't stretch it.
 
@@ -648,7 +659,7 @@ function syncSessionTimer() {
     conversationTimer.textContent = `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
 }
 
-// The first send in a 谈 chat starts it; a reload or a chat switch has already dropped it.
+// The first answered send in a 谈 chat starts it (a failed one doesn't); a reload or a chat switch has already dropped it.
 function maybeStartSessionTimer() {
     if (sessionTimer || !isVoiceChat() || micButton?.hidden !== false) return;
     startSessionTimer(SESSION_MS);
@@ -659,7 +670,7 @@ let turnPending = false;
 function maybeAutoSummarise() {
     if (!sessionTimer || sessionRemainingMs() > 0) return;
     if (sessionTimer.chatId !== currentConversationId) return;
-    if (chatInput.value.trim() || turnPending) return;
+    if (chatInput.value.trim() || turnPending || listening) return;
     if (!summaryButton || summaryButton.hidden || summaryButton.disabled) return;
     if (document.querySelector('.noam-modal-backdrop')) return;
     confirmSummary(() => { if (sessionTimer) startSessionTimer(SESSION_EXTENSION_MS); });
@@ -773,7 +784,7 @@ async function postSummary(id) {
     const response = await apiFetch(`/conversations/${id}/summary`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: currentModel, effort: currentEffort, forgiving: forgivingPref(voiceLanguage(id)) }),
+        body: JSON.stringify({ model: currentModel, effort: currentEffort, ...forgivingField(voiceLanguage(id)) }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error(data.message || t('summaryFailed')), { status: response.status });
@@ -2111,7 +2122,6 @@ async function sendMessage() {
     const userBubble = addMessage(message, 'user', attachmentsSnapshot);
     if (summaryButton) summaryButton.hidden = true;   // no summary of a chat mid-turn
     turnPending = true;
-    maybeStartSessionTimer();
 
     const loadingMessage = createLoadingMessage();
     chatMessages.appendChild(loadingMessage);
@@ -2130,7 +2140,7 @@ async function sendMessage() {
         // one's response instead of persisting the turn again.
         clientTurnId: newId(),
         ...(isLanguageFirst && { coachType: lang().slug, topic: selectedTopic }),
-        ...(isVoiceChat() && { forgiving: forgivingPref(voiceLanguage()) }),
+        ...(isVoiceChat() && forgivingField(voiceLanguage())),
     };
     const payload = JSON.stringify(body);
 
@@ -2200,6 +2210,7 @@ async function sendMessage() {
             speakLive(data.answer);
             activateQuiz();
             syncSummaryButton();
+            maybeStartSessionTimer();   // only an answered turn starts the ⏱
             // A 谈 chat's caption changes once the server captures its topic, and
             // only the server knows which turn did — so every turn refreshes it.
             if (isNew || isVoiceChat()) loadConversations();
