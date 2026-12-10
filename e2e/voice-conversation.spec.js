@@ -679,7 +679,7 @@ test('summaryButton_confirm_postsModelEffortRendersCardAndClosesChat', async ({ 
     await page.click('.noam-confirm-modal button:has-text("Resumir")');
 
     await expect.poll(() => state.summaryPosts.length).toBe(1);
-    expect(state.summaryPosts[0]).toEqual({ model: 'sonnet-4-6', effort: 'medium' });
+    expect(state.summaryPosts[0]).toEqual({ model: 'sonnet-4-6', effort: 'medium', forgiving: false });
     const card = page.locator('.summary-card');
     await expect(card).toContainText('Resumen de la conversación');
     await expect(card.locator('.correction-row')).toHaveCount(3);
@@ -859,4 +859,296 @@ test('openConversation_summaryWithNoItems_hidesPracticeButton', async ({ page })
 
     await expect(page.locator('.summary-card')).toBeVisible();
     await expect(page.locator('.summary-practice')).toHaveCount(0);
+});
+
+// ── 😌 Forgiving mode: a per-language pref sent with every 谈 turn and with the summary ──
+
+const forgiving = page => page.locator('#forgivingCheckbox');
+
+test('forgivingCheckbox_谈_visibleWithMicHiddenElsewhere', async ({ page }) => {
+    await setup(page);
+    await expect(forgiving(page)).toBeHidden();
+
+    await startConversation(page);
+    await expect(forgiving(page)).toBeVisible();
+
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
+    await expect(page.locator('#topicGrid')).toBeVisible();
+    await expect(forgiving(page)).toBeHidden();
+
+    await page.click('input[name="coach"][value="none"]');
+    await expect(forgiving(page)).toBeHidden();
+});
+
+test('forgivingCheckbox_noSpeechRecognition_hidden', async ({ page }) => {
+    await setup(page, { recognition: false });
+    await startConversation(page);
+
+    await expect(page.locator('#speakButton')).toBeVisible();
+    await expect(forgiving(page)).toBeHidden();
+});
+
+test('forgivingCheckbox_spanish_uncheckedByDefaultWithSpanishTooltipAndSentFalse', async ({ page }) => {
+    const state = await setup(page);
+    await startConversation(page);
+
+    await expect(forgiving(page)).not.toBeChecked();
+    await expect(forgiving(page)).toHaveAttribute('title', 'Modo indulgente');
+    await expect(forgiving(page)).toHaveAttribute('aria-label', 'Modo indulgente');
+
+    await page.fill('#chatInput', 'ayer fui al trabajo');
+    await page.click('#sendButton');
+    await expect.poll(() => state.posts.length).toBe(2);
+    expect(state.posts[1].forgiving).toBe(false);
+});
+
+test('forgivingCheckbox_checked_persistsAcrossReloadAndRidesTurnAndSummary', async ({ page }) => {
+    const state = await setup(page, { existing: true });
+    await openExistingChat(page);
+
+    await forgiving(page).check();
+    expect(await page.evaluate(() => localStorage.getItem('coach.voice.forgiving.es'))).toBe('true');
+    await page.fill('#chatInput', 'ayer fui al trabajo');
+    await page.click('#sendButton');
+    await expect.poll(() => state.posts.length).toBe(1);
+    expect(state.posts[0].forgiving).toBe(true);
+
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await openExistingChat(page);
+    await expect(forgiving(page)).toBeChecked();
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+    await expect.poll(() => state.summaryPosts.length).toBe(1);
+    expect(state.summaryPosts[0]).toEqual({ model: 'sonnet-4-6', effort: 'medium', forgiving: true });
+});
+
+test('forgivingCheckbox_storageRefused_keptForThePageAndSent', async ({ page }) => {
+    await page.addInitScript(() => {
+        const refuse = key => key.startsWith('coach.voice.forgiving');
+        const { getItem, setItem } = Storage.prototype;
+        Storage.prototype.getItem = function (key) {
+            if (refuse(key)) throw new DOMException('denied', 'SecurityError');
+            return getItem.call(this, key);
+        };
+        Storage.prototype.setItem = function (key, value) {
+            if (refuse(key)) throw new DOMException('denied', 'SecurityError');
+            return setItem.call(this, key, value);
+        };
+    });
+    const state = await setup(page, { existing: true });
+    await openExistingChat(page);
+
+    await forgiving(page).check();
+    await sendTurn(page);
+    expect(state.posts[0].forgiving).toBe(true);
+
+    // Leaving and reopening the chat re-syncs the checkbox from the pref.
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
+    await expect(page.locator('#topicGrid')).toBeVisible();
+    await openExistingChat(page);
+    await expect(forgiving(page)).toBeChecked();
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+    await expect.poll(() => state.summaryPosts.length).toBe(1);
+    expect(state.summaryPosts[0].forgiving).toBe(true);
+});
+
+test('forgivingCheckbox_noSpeechRecognition_prefNotSentWithTurnOrSummary', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('coach.voice.forgiving.es', 'true'));
+    const state = await setup(page, { existing: true, recognition: false });
+    await openExistingChat(page);
+    await expect(forgiving(page)).toBeHidden();
+
+    await sendTurn(page);
+    expect(state.posts[0]).not.toHaveProperty('forgiving');
+
+    await page.click('#summaryButton');
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+    await expect.poll(() => state.summaryPosts.length).toBe(1);
+    expect(state.summaryPosts[0]).toEqual({ model: 'sonnet-4-6', effort: 'medium' });
+});
+
+// ── ⏱ Session timer: 15:00 from the first real message, then the summary modal ──
+
+const timer = page => page.locator('#conversationTimer');
+const confirmModal = page => page.locator('.noam-confirm-modal');
+const MINUTE = 60_000;
+
+async function sendTurn(page, text = 'ayer fui al trabajo') {
+    await page.fill('#chatInput', text);
+    await page.click('#sendButton');
+    // The click disables the composer synchronously; it comes back once the reply rendered.
+    await expect(page.locator('#chatInput')).toBeEnabled();
+}
+
+test('sessionTimer_firstMessage_appearsAt15AndCountsDown', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    await expect(timer(page)).toBeHidden();
+
+    await sendTurn(page);
+    await expect(timer(page)).toBeVisible();
+    await expect(timer(page)).toHaveText('15:00');
+
+    await page.clock.runFor(61_000);
+    await expect(timer(page)).toHaveText('13:59');
+});
+
+test('sessionTimer_expiredWithEmptyBox_opensSummaryModal', async ({ page }) => {
+    await page.clock.install();
+    const state = await setup(page);
+    await startConversation(page);
+    await sendTurn(page);
+
+    await page.clock.runFor(15 * MINUTE);
+
+    await expect(timer(page)).toHaveText('00:00');
+    await expect(confirmModal(page)).toContainText('Terminar la conversación');
+    expect(state.summaryPosts).toHaveLength(0);
+});
+
+test('sessionTimer_expiredWithText_waitsUntilBoxIsEmpty', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    await sendTurn(page);
+    await page.fill('#chatInput', 'y luego');
+
+    await page.clock.runFor(15 * MINUTE + 2000);
+    await expect(timer(page)).toHaveText('00:00');
+    await expect(confirmModal(page)).toHaveCount(0);
+
+    await page.fill('#chatInput', '');
+    await expect(confirmModal(page)).toBeVisible();
+});
+
+test('sessionTimer_expiredWhileReplyPending_opensAfterReplyRenders', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    await sendTurn(page);
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/chat', async route => { await held; await route.fallback(); });
+
+    // Expire it just after the send, well inside the turn's own abort timeout.
+    await page.clock.runFor(15 * MINUTE - 2000);
+    await page.fill('#chatInput', 'otra cosa');
+    await page.click('#sendButton');
+    await page.clock.runFor(4000);
+    await expect(timer(page)).toHaveText('00:00');
+    await expect(confirmModal(page)).toHaveCount(0);
+
+    release();
+    await expect(page.locator('.message.assistant').last()).toContainText('Respuesta 2');
+    await expect(confirmModal(page)).toBeVisible();
+});
+
+test('sessionTimer_expiredWhileMicListening_opensOnlyAfterMicStops', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    await sendTurn(page);
+
+    // Inside the mic's 6 s silence window, so only the user closes it.
+    await page.clock.runFor(15 * MINUTE - 2000);
+    await page.click('#micButton');
+    await expect(page.locator('#micButton')).toHaveClass(/listening/);
+    await page.clock.runFor(3000);
+    await expect(timer(page)).toHaveText('00:00');
+    await expect(confirmModal(page)).toHaveCount(0);
+
+    await page.click('#micButton');
+    await expect(confirmModal(page)).toBeVisible();
+});
+
+test('sessionTimer_firstSendFails_notStartedUntilATurnIsAnswered', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    let failNext = true;
+    await page.route('**/api/chat', route => {
+        if (!failNext) return route.fallback();
+        failNext = false;
+        return route.fulfill({ status: 500, contentType: 'application/json',
+            body: JSON.stringify({ message: 'Boom' }) });
+    });
+
+    await sendTurn(page);
+    await expect(page.locator('#chatInput')).toHaveValue('ayer fui al trabajo');
+    await expect(timer(page)).toBeHidden();
+
+    await page.clock.runFor(MINUTE);
+    await sendTurn(page);
+    await expect(timer(page)).toHaveText('15:00');
+});
+
+test('sessionTimer_cancel_restartsAtFiveMinutesAndReopens', async ({ page }) => {
+    await page.clock.install();
+    await setup(page);
+    await startConversation(page);
+    await sendTurn(page);
+    await page.clock.runFor(15 * MINUTE);
+    await expect(confirmModal(page)).toBeVisible();
+
+    await page.click('.noam-confirm-modal button:has-text("Cancelar")');
+    await expect(confirmModal(page)).toHaveCount(0);
+    await expect(timer(page)).toHaveText('05:00');
+
+    await page.clock.runFor(5 * MINUTE);
+    await expect(confirmModal(page)).toBeVisible();
+    await page.click('.noam-confirm-modal button:has-text("Cancelar")');
+    await expect(timer(page)).toHaveText('05:00');
+});
+
+test('sessionTimer_confirm_closesChatAndHidesTimer', async ({ page }) => {
+    await page.clock.install();
+    const state = await setup(page);
+    await startConversation(page);
+    await sendTurn(page);
+    await page.clock.runFor(15 * MINUTE);
+
+    await page.click('.noam-confirm-modal button:has-text("Resumir")');
+
+    await expect(page.locator('.summary-card')).toBeVisible();
+    expect(state.summaryPosts).toHaveLength(1);
+    await expect(page.locator('.chat-input-container')).toBeHidden();
+    await expect(timer(page)).toBeHidden();
+});
+
+test('sessionTimer_reload_hiddenUntilNextMessageStartsFresh15', async ({ page }) => {
+    await page.clock.install();
+    await setup(page, { existing: true });
+    await openExistingChat(page);
+    await sendTurn(page);
+    await page.clock.runFor(3 * MINUTE);
+    await expect(timer(page)).toHaveText('12:00');
+
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+    await openExistingChat(page);
+    await expect(timer(page)).toBeHidden();
+
+    await sendTurn(page, 'otra vez');
+    await expect(timer(page)).toHaveText('15:00');
+});
+
+test('sessionTimer_chatSwitchOr語_hiddenAndReset', async ({ page }) => {
+    await page.clock.install();
+    await setup(page, { existing: true });
+    await openExistingChat(page);
+    await sendTurn(page);
+    await expect(timer(page)).toBeVisible();
+
+    await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="language"]');
+    await expect(page.locator('#topicGrid')).toBeVisible();
+    await expect(timer(page)).toBeHidden();
+
+    await openExistingChat(page);
+    await expect(page.locator('#micButton')).toBeVisible();
+    await expect(timer(page)).toBeHidden();
 });

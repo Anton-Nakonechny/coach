@@ -13,16 +13,17 @@ const englishGlyph = (page, mode) =>
     page.locator(`.language-mode-toggle[data-language="english"] .mode-btn[data-mode="${mode}"]`);
 
 /** A stubbed index.html; `conversations` seeds the sidebar, every /api/chat post is recorded. */
-async function setup(page, { conversations = [] } = {}) {
+async function setup(page, { conversations = [], recognition = false } = {}) {
     const state = { posts: [], translatePosts: [] };
-    await page.addInitScript(() => {
+    await page.addInitScript(withRecognition => {
         window.__spoken = [];
         Object.defineProperty(window, 'speechSynthesis', { value: {
             getVoices: () => [], speaking: false,
             speak: u => window.__spoken.push({ text: u.text, lang: u.lang }),
             cancel: () => { } } });
-        window.SpeechRecognition = window.webkitSpeechRecognition = undefined;
-    });
+        class FakeRecognition { start() { } stop() { this.onend?.(); } abort() { this.onend?.(); } }
+        window.SpeechRecognition = window.webkitSpeechRecognition = withRecognition ? FakeRecognition : undefined;
+    }, recognition);
     await page.route('**/api/models', route => json(route, MODELS_RESPONSE));
     // Like the server, the listing gains the 谈 chat once it is started (the client reads its coachType there).
     await page.route('**/api/conversations', route => json(route, state.posts.length
@@ -117,4 +118,21 @@ test('sidebarOpen_englishConversation_selectsEnglishRadioAndGlyph谈', async ({ 
 
     await expect(englishLine(page).locator('input[type="radio"]')).toBeChecked();
     await expect(englishGlyph(page, 'conversation')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('english谈_forgivingCheckbox_checkedByDefaultWithEnglishTooltipAndSentTrue', async ({ page }) => {
+    const state = await setup(page, { recognition: true });
+    await englishGlyph(page, 'conversation').click();
+    await expect(page.locator('.message.assistant').last()).toContainText('How is your day going?');
+
+    const checkbox = page.locator('#forgivingCheckbox');
+    await expect(checkbox).toBeVisible();
+    await expect(checkbox).toBeChecked();
+    await expect(checkbox).toHaveAttribute('title', 'Forgiving mode');
+    await expect(checkbox).toHaveAttribute('aria-label', 'Forgiving mode');
+
+    await page.fill('#chatInput', 'I have went to work');
+    await page.click('#sendButton');
+    await expect.poll(() => state.posts.length).toBe(2);
+    expect(state.posts[1].forgiving).toBe(true);
 });

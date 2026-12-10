@@ -86,10 +86,16 @@ public interface LanguageCoach {
         return format(prompts.openingWithWords(), topicClause, words);
     }
 
-    /** The system prompt of every turn: 語 persona (+ topic, + verdict instruction) or the 谈 persona. */
-    default String systemPrompt(CoachMeta meta, boolean verdicts) {
+    /**
+     * The system prompt of every turn: 語 persona (+ topic, + verdict instruction) or the 谈 persona
+     * (+ the forgiving clause when {@code forgiving}; ignored by 語).
+     */
+    default String systemPrompt(CoachMeta meta, boolean verdicts, boolean forgiving) {
         var prompts = profile().prompts();
-        if (meta.coachType() == profile().conversationType()) return prompts.conversationPersona();
+        if (meta.coachType() == profile().conversationType())
+            return forgiving
+                    ? prompts.conversationPersona() + "\n\n" + prompts.conversationForgiving()
+                    : prompts.conversationPersona();
         var base = meta.topic() == null
                 ? prompts.persona()
                 : prompts.persona() + "\n\n" + format(prompts.topicClause(), meta.topic());
