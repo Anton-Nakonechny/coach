@@ -55,8 +55,10 @@ public record LanguageProfile(
      * @param openingWithAttachment opening turn with words in an attachment; {@code %s} = topic.
      * @param wordTranslate         system prompt of the 字 translate step.
      * @param conversationPersona   谈 tutor persona.
+     * @param conversationForgiving appended to the 谈 persona in 😌 forgiving mode.
      * @param conversationOpening   synthetic first user turn of a 谈 chat.
      * @param conversationSummary   system prompt of the 谈 summary call.
+     * @param conversationSummaryForgiving appended to the summary prompt in 😌 forgiving mode.
      * @param studentLabel          transcript label of the student's turns, e.g. {@code Estudiante}.
      * @param tutorLabel            transcript label of the tutor's turns.
      */
@@ -68,8 +70,10 @@ public record LanguageProfile(
             String openingWithAttachment,
             String wordTranslate,
             String conversationPersona,
+            String conversationForgiving,
             String conversationOpening,
             String conversationSummary,
+            String conversationSummaryForgiving,
             String studentLabel,
             String tutorLabel
     ) { }
@@ -95,8 +99,10 @@ public record LanguageProfile(
                     SpanishPrompts.OPENING_WITH_ATTACHMENT,
                     SpanishPrompts.WORD_TRANSLATE,
                     SpanishPrompts.CONVERSATION_PERSONA,
+                    SpanishPrompts.CONVERSATION_FORGIVING,
                     "Empieza la conversación.",
                     SpanishPrompts.CONVERSATION_SUMMARY,
+                    SpanishPrompts.CONVERSATION_SUMMARY_FORGIVING,
                     "Estudiante",
                     "Tutor"),
             new Markers(
@@ -131,8 +137,10 @@ public record LanguageProfile(
                     EnglishPrompts.OPENING_WITH_ATTACHMENT,
                     EnglishPrompts.WORD_TRANSLATE,
                     EnglishPrompts.CONVERSATION_PERSONA,
+                    EnglishPrompts.CONVERSATION_FORGIVING,
                     "Start the conversation.",
                     EnglishPrompts.CONVERSATION_SUMMARY,
+                    EnglishPrompts.CONVERSATION_SUMMARY_FORGIVING,
                     "Student",
                     "Tutor"),
             new Markers(

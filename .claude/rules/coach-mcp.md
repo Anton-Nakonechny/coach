@@ -9,7 +9,11 @@ paths:
   a standalone MCP server (Streamable HTTP, MCP Java SDK `mcp-core` +
   `mcp-json-jackson2`) at `POST /mcp` on **port 9998**, its own
   `CoachMcpApplication` + minimal `application.yml`. The transport is a plain
-  servlet registered at the exact mapping. Exposes two MCP prompts — prompts only
+  servlet registered at the exact mapping. The sync server is built with
+  `immediateExecution(true)` — handlers run on the servlet thread, never offloaded to
+  `boundedElastic`; offloaded, an instant JSON-RPC error reply sometimes raced Tomcat's async
+  setup and the client read an empty response ("Unexpected end of file from server"). Don't remove
+  it. Exposes two MCP prompts — prompts only
   by design: no MCP tools, and no MCP resources so the gitignored exam PDF and doc
   snapshots stay unreachable:
   - `claude-architect-quiz(topic)` (topic argument completable from `claudeTopics()`):

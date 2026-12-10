@@ -74,10 +74,14 @@ public class ConversationSummaryController {
                                           List<TranscriptMessage> messages, SummaryRequest request) {
         var model = request == null || request.model() == null ? models.defaultModel() : request.model();
         var effort = request == null ? null : request.effort();
+        var forgiving = Optional.ofNullable(request).map(SummaryRequest::forgiving).orElse(false);
+        var prompts = coach.profile().prompts();
+        var system = forgiving
+                ? prompts.conversationSummary() + "\n\n" + prompts.conversationSummaryForgiving()
+                : prompts.conversationSummary();
         var transcript = coach.conversationTranscript(messages);
         var answer = claudeClient.generate(model,
-                List.of(new ApiMessage("user", List.of(new TextBlock(transcript)))),
-                effort, coach.profile().prompts().conversationSummary());
+                List.of(new ApiMessage("user", List.of(new TextBlock(transcript)))), effort, system);
         var items = ConversationSummaryParser.parse(answer, coach.profile().markers());
         // Saving it would close the chat for good with nothing to show; the client retries instead.
         if (items.isEmpty()) throw new IllegalStateException("The summary came back empty");

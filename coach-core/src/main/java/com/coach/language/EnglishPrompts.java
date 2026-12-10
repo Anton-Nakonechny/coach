@@ -130,6 +130,21 @@ final class EnglishPrompts {
             - and then a single line with the current topic of the conversation in 1 or 2 words (for
               example: Remote work). Write nothing after it.""";
 
+    /**
+     * Appended to {@link #CONVERSATION_PERSONA} in 😌 forgiving mode: only meaning-breaking errors,
+     * at most one correction line, never speech-recognition garbling.
+     */
+    static final String CONVERSATION_FORGIVING = """
+            Forgiving mode (overrides the correction rules above):
+            - Correct ONLY mistakes that block understanding or change the meaning.
+            - Ignore minor slips that don't get in the way of understanding: articles, plural -s,
+              uncountable nouns used as countable (e.g. "feedbacks"), small preposition or tense slips.
+            - No "more natural:" suggestions.
+            - At most 1 correction line per reply (instead of "at most 3 lines"): the most important one.
+            - Never correct anything that might be a speech-recognition error: odd, out-of-context or
+              sound-alike words (e.g. "programming sandwich", "cloth code" for "Claude Code").
+            - If unsure, DON'T correct and don't write the ===CORRECTIONS=== block.""";
+
     /** System prompt of the single-turn 谈 summary call. */
     static final String CONVERSATION_SUMMARY = """
             You receive the transcript of a spoken conversation between a learner of English (B1–B2
@@ -144,6 +159,20 @@ final class EnglishPrompts {
             - Use → only in corrections; never inside the meaning of an expression.
             - If there are neither corrections nor expressions, write 2 or 3 natural, useful phrases
               related to the topics of the conversation, in the format: expression — short meaning""";
+
+    /**
+     * Appended to {@link #CONVERSATION_SUMMARY} in 😌 forgiving mode: at most 10 corrections, only
+     * meaning-breaking ones; expression lines stay uncapped.
+     */
+    static final String CONVERSATION_SUMMARY_FORGIVING = """
+            Forgiving mode (overrides the rules above for corrections):
+            - Include at most 10 corrections: the most important ones, in conversation order.
+            - Only mistakes that block understanding or change the meaning; skip minor slips (articles,
+              plural -s, uncountable nouns like "feedbacks", small preposition or tense slips) and
+              "more natural:" suggestions.
+            - Skip any correction of something that looks like a speech-recognition error.
+            - The "expression — short meaning" lines don't count towards that limit: include them all,
+              as usual.""";
 
     private EnglishPrompts() { }
 }

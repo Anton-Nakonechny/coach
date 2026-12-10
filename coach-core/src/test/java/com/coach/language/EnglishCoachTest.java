@@ -51,7 +51,7 @@ class EnglishCoachTest {
     void systemPrompt_topicAndVerdicts_personaPracticeTopicThenVerdictInstruction() {
         var prompts = LanguageProfile.ENGLISH.prompts();
 
-        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH, null, "Present perfect"), true);
+        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH, null, "Present perfect"), true, false);
 
         assertThat(system).isEqualTo(prompts.persona() + "\n\nPractice topic: Present perfect\n\n"
                 + prompts.verdictInstruction());
@@ -59,9 +59,32 @@ class EnglishCoachTest {
 
     @Test
     void systemPrompt_conversation_conversationPersonaOnly() {
-        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH_CONVERSATION, null, null), true);
+        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH_CONVERSATION, null, null), true, false);
 
         assertThat(system).isEqualTo(LanguageProfile.ENGLISH.prompts().conversationPersona());
+    }
+
+    @Test
+    void systemPrompt_conversationForgivingTrue_appendsForgivingClause() {
+        var prompts = LanguageProfile.ENGLISH.prompts();
+
+        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH_CONVERSATION, null, null), false, true);
+
+        assertThat(system).isEqualTo(prompts.conversationPersona() + "\n\n" + prompts.conversationForgiving());
+    }
+
+    @Test
+    void systemPrompt_conversationForgivingFalse_equalsPersonaExactly() {
+        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH_CONVERSATION, null, null), false, false);
+
+        assertThat(system).isEqualTo(LanguageProfile.ENGLISH.prompts().conversationPersona());
+    }
+
+    @Test
+    void systemPrompt_languageChatForgivingTrue_ignoresForgiving() {
+        var system = coach.systemPrompt(new CoachMeta(CoachType.ENGLISH, null, null), false, true);
+
+        assertThat(system).isEqualTo(LanguageProfile.ENGLISH.prompts().persona());
     }
 
     @Test

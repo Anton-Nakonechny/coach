@@ -123,6 +123,23 @@ final class SpanishPrompts {
             - y después una sola línea con el tema actual de la conversación en 1 o 2 palabras (por ejemplo:
               Trabajo remoto). No escribas nada después.""";
 
+    /**
+     * Appended to {@link #CONVERSATION_PERSONA} in 😌 forgiving mode: only meaning-breaking errors,
+     * at most one correction line, never speech-recognition garbling.
+     */
+    static final String CONVERSATION_FORGIVING = """
+            Modo indulgente (tiene prioridad sobre las reglas de correcciones anteriores):
+            - Corrige SOLO los errores que impiden entender el mensaje o cambian su significado.
+            - Ignora los fallos menores que no dificultan la comprensión: artículos, concordancia de género
+              o número, preposiciones, tiempos verbales o palabras ligeramente mal usadas.
+            - Nada de sugerencias "más natural:".
+            - Como máximo 1 línea de corrección por respuesta (en lugar de "como máximo 3 líneas"): la más
+              importante.
+            - Nunca corrijas nada que pueda ser un error del reconocimiento de voz: palabras raras, fuera de
+              contexto o que suenan parecido a otras (por ejemplo, «tortilla de programación» en lugar de
+              «tarea de programación»).
+            - Si dudas, NO corrijas y no escribas el bloque ===CORRECCIONES===.""";
+
     /** System prompt of the single-turn 谈 summary call. */
     static final String CONVERSATION_SUMMARY = """
             Recibes la transcripción de una conversación hablada entre un estudiante de español (nivel B1–B2)
@@ -137,6 +154,19 @@ final class SpanishPrompts {
             - Usa → solo en las correcciones; nunca dentro del significado de una expresión.
             - Si no hay ni correcciones ni expresiones, escribe 2 o 3 frases naturales y útiles relacionadas con
               los temas de la conversación, con el formato: expresión — significado breve""";
+
+    /**
+     * Appended to {@link #CONVERSATION_SUMMARY} in 😌 forgiving mode: at most 10 corrections, only
+     * meaning-breaking ones; expression lines stay uncapped.
+     */
+    static final String CONVERSATION_SUMMARY_FORGIVING = """
+            Modo indulgente (tiene prioridad sobre las reglas anteriores para las correcciones):
+            - Incluye como máximo 10 correcciones: las más importantes, en el orden de la conversación.
+            - Solo errores que impiden entender el mensaje o cambian su significado; omite los fallos menores
+              (artículos, concordancia, preposiciones, tiempos verbales) y las sugerencias "más natural:".
+            - Omite cualquier corrección de algo que parezca un error del reconocimiento de voz.
+            - Las líneas «expresión — significado breve» no cuentan en ese límite: inclúyelas todas, como
+              siempre.""";
 
     private SpanishPrompts() { }
 }

@@ -1258,13 +1258,18 @@ function addOptimisticDocument(job, title) {
 // reason printed inside it. That asymmetry is the point — noam answers 409 to a delete
 // while the document's ingestion job is still running, so a refusal is routine, and a
 // modal that closed on failure would read as a delete that worked.
+//
+// `onCancel` (optional) runs once when the modal goes away without a successful confirm —
+// Cancelar, ×, Escape, a backdrop click, or another modal replacing it.
 
 let noamConfirmBackdrop = null;
 let noamConfirmInFlight = false;
+let noamConfirmOnCancel = null;
 
-function openConfirmModal({ title, message, confirmLabel, busyLabel, onConfirm }) {
+function openConfirmModal({ title, message, confirmLabel, busyLabel, onConfirm, onCancel }) {
     if (noamConfirmInFlight) return;
     closeConfirmModal();
+    noamConfirmOnCancel = onCancel || null;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'noam-modal-backdrop';
@@ -1316,8 +1321,9 @@ function openConfirmModal({ title, message, confirmLabel, busyLabel, onConfirm }
         confirmBtn.textContent = busyLabel || confirmLabel;
         try {
             await onConfirm();
-            // Cleared before the close, which is gated on it.
+            // Cleared before the close, which is gated on it; a confirmed modal is not cancelled.
             noamConfirmInFlight = false;
+            noamConfirmOnCancel = null;
             closeConfirmModal();
         } catch (err) {
             noamConfirmInFlight = false;
@@ -1359,6 +1365,9 @@ function closeConfirmModal() {
     noamConfirmBackdrop.remove();
     noamConfirmBackdrop = null;
     document.removeEventListener('keydown', noamConfirmEscHandler);
+    const onCancel = noamConfirmOnCancel;
+    noamConfirmOnCancel = null;
+    onCancel?.();
 }
 
 // ── "Subir documento" modal ───────────────────────────────────

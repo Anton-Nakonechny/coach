@@ -1212,6 +1212,40 @@ header { display: none; }
 #speakButton[aria-pressed="false"] { opacity: 0.45; }
 #speakButton[aria-pressed="false"] .speak-waves { display: none; }
 
+/* 2×2 grid — ☑😌 over 🎤🔊 — with 📋✓ two rows tall beside it, between the input and Send.
+   Fixed cells, so a hidden mic or summary never shifts the rest. */
+.voice-controls {
+    display: grid;
+    grid-template-columns: auto auto auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    justify-items: center;
+    column-gap: 0.15rem;
+    flex-shrink: 0;
+}
+/* Nothing to show (every other coach): take no room, so the flex gap doesn't double. */
+.voice-controls:not(:has(> :not([hidden]))) { display: none; }
+.forgiving-toggle { grid-row: 1; grid-column: 1 / span 2; display: inline-flex; align-items: center; gap: 0.2rem; cursor: pointer; font-size: 1rem; line-height: 1; }
+.forgiving-toggle[hidden] { display: none; }
+.forgiving-toggle input { margin: 0; cursor: pointer; accent-color: var(--primary-color); }
+.voice-controls #micButton { grid-row: 2; grid-column: 1; }
+.voice-controls #speakButton { grid-row: 2; grid-column: 2; }
+.voice-controls #summaryButton { grid-row: 1 / span 2; grid-column: 3; align-self: stretch; }
+.voice-controls #summaryButton svg { width: 28px; height: 28px; }
+/* MM:SS beside Send, on the Send button's centre line; digits don't jiggle as they change. */
+.conversation-timer {
+    align-self: flex-end;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+}
+.conversation-timer[hidden] { display: none; }
+
 /* ▶ replays one tutor bubble; sits beside the copy button. */
 .replay-button {
     align-self: flex-start;

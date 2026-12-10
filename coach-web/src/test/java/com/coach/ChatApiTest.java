@@ -2717,6 +2717,37 @@ class ChatApiTest {
         assertThat(resp.get("corrections").isNull()).isTrue();
     }
 
+    /** One user reply in a 谈 chat carrying {@code "forgiving": forgiving}, answered with {@code tutorReply}. */
+    private JsonNode converseForgiving(String cid, String userMessage, boolean forgiving, String tutorReply) {
+        queueText(tutorReply);
+        var body = chatBody(userMessage, "opus-4-8", null, cid);
+        body.put("forgiving", forgiving);
+        return json(postChat(body));
+    }
+
+    @Test
+    void chat_conversationTurnWithForgivingTrue_sendsForgivingClauseInSystemPrompt() {
+        var cid = startSpanishConversation();
+
+        converseForgiving(cid, "yo sabo", true, "Vale.\n===TEMA===\nVerbos");
+
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(SPANISH.prompts().conversationPersona() + "\n\n"
+                + SPANISH.prompts().conversationForgiving());
+    }
+
+    @Test
+    void chat_conversationTurnWithoutForgiving_sendsPlainPersona() {
+        var cid = startSpanishConversation();
+
+        converse(cid, "yo sabo", "Vale.\n===TEMA===\nVerbos");
+        converseForgiving(cid, "yo sabo", false, "Vale.\n===TEMA===\nVerbos");
+
+        assertThat(gatewayCalls).hasSize(3);
+        assertThat(gatewayCalls.get(1).system()).isEqualTo(SPANISH.prompts().conversationPersona());
+        assertThat(gatewayCalls.get(2).system()).isEqualTo(SPANISH.prompts().conversationPersona());
+    }
+
     @Test
     void chat_spanishConversationTurn_persistsRawAnswerAndResendsItInHistory() {
         var cid = startSpanishConversation();
@@ -4678,6 +4709,33 @@ class ChatApiTest {
     }
 
     @Test
+    void summary_withForgivingTrue_sendsForgivingSummaryClause() {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+
+        var resp = rest.postForEntity(url("/api/conversations/" + cid + "/summary"),
+                Map.of("model", "opus-4-8", "forgiving", true), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(SPANISH.prompts().conversationSummary() + "\n\n"
+                + SPANISH.prompts().conversationSummaryForgiving());
+    }
+
+    @Test
+    void summary_withoutForgiving_sendsCurrentSummaryPrompt() {
+        var cid = conversationWithCorrections();
+        queueText(SUMMARY_ANSWER);
+
+        var resp = rest.postForEntity(url("/api/conversations/" + cid + "/summary"),
+                Map.of("model", "opus-4-8", "forgiving", false), String.class);
+
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(SPANISH.prompts().conversationSummary());
+    }
+
+    @Test
     void summary_postTwice_returnsSameSummaryWithoutSecondLlmCall() {
         var cid = conversationWithCorrections();
         queueText(SUMMARY_ANSWER);
@@ -5052,6 +5110,40 @@ class ChatApiTest {
         assertThat(first.get("corrections").get(0).get("original").asText()).isEqualTo("I have went");
         assertThat(first.get("corrections").get(0).get("corrected").asText()).isEqualTo("I went");
         assertThat(firstPreview()).isEqualTo("🇬🇧 🎤 Commuting");
+    }
+
+    @Test
+    void chat_englishConversationTurnWithForgivingTrue_sendsForgivingClauseInSystemPrompt() {
+        var cid = startEnglishConversation();
+
+        converseForgiving(cid, "I have went", true, "Ok.\n===TOPIC===\nWork");
+
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(ENGLISH.prompts().conversationPersona() + "\n\n"
+                + ENGLISH.prompts().conversationForgiving());
+    }
+
+    @Test
+    void chat_englishConversationTurnWithoutForgiving_sendsPlainPersona() {
+        var cid = startEnglishConversation();
+
+        converse(cid, "I have went", "Ok.\n===TOPIC===\nWork");
+
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(ENGLISH.prompts().conversationPersona());
+    }
+
+    @Test
+    void summary_englishConversationWithForgivingTrue_sendsEnglishForgivingSummaryClause() {
+        var cid = startEnglishConversation();
+        converse(cid, "I have went", "Ok.\n===CORRECTIONS===\nI have went → I went — past simple\n===TOPIC===\nWork");
+        queueText("I have went → I went");
+
+        rest.postForEntity(url("/api/conversations/" + cid + "/summary"), Map.of("forgiving", true), String.class);
+
+        var call = gatewayCalls.get(gatewayCalls.size() - 1);
+        assertThat(call.system()).isEqualTo(ENGLISH.prompts().conversationSummary() + "\n\n"
+                + ENGLISH.prompts().conversationSummaryForgiving());
     }
 
     @Test

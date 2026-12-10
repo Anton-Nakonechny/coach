@@ -102,6 +102,7 @@ const LANGUAGES = {
             micLabel: 'Hablar',
             speakLabel: 'Leer respuestas en voz alta',
             summaryLabel: 'Resumen de correcciones',
+            forgivingMode: 'Modo indulgente',
             micBlocked: 'Micrófono bloqueado: permítelo en los ajustes del sitio',
             micError: error => `Error del micrófono: ${error}`,
             replay: 'Escuchar otra vez',
@@ -185,6 +186,7 @@ const LANGUAGES = {
             micLabel: 'Speak',
             speakLabel: 'Read replies aloud',
             summaryLabel: 'Corrections summary',
+            forgivingMode: 'Forgiving mode',
             micBlocked: 'Microphone blocked: allow it in the site settings',
             micError: error => `Microphone error: ${error}`,
             replay: 'Listen again',
@@ -328,7 +330,7 @@ let chatMessages, chatInput, sendButton, modelButtons, effortSelect, effortNote,
     conversationList, clearAllButton, attachButton, fileInput, attachmentStrip,
     composerError, dropOverlay, coachNote, offlineBanner,
     sidebar, coachPanel, sidebarToggle, coachToggle, drawerBackdrop,
-    micButton, speakButton, summaryButton,
+    micButton, speakButton, summaryButton, forgivingToggle, forgivingCheckbox, conversationTimer,
     sidebarCollapse, coachCollapse, sidebarRestore, coachRestore;
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -356,6 +358,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     speakButton        = document.getElementById('speakButton');
     summaryButton      = document.getElementById('summaryButton');
     if (summaryButton) summaryButton.innerHTML = SUMMARY_SVG;
+    forgivingToggle    = document.getElementById('forgivingToggle');
+    forgivingCheckbox  = document.getElementById('forgivingCheckbox');
+    conversationTimer  = document.getElementById('conversationTimer');
     sidebarCollapse   = document.getElementById('sidebarCollapse');
     coachCollapse      = document.getElementById('coachCollapse');
     sidebarRestore     = document.getElementById('sidebarRestore');
@@ -370,10 +375,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadOwnerFilter();
     await loadConversations();
     // A restored draft owns the screen; only a cold start gets the welcome message.
-    if (!restoreDraft()) startNewChat();
+    // Neither may overwrite a screen the user already picked during the loads above
+    // (the listeners are live from setupEventListeners on, so a glyph or coach click
+    // can land mid-boot on a slow connection).
+    if (paneUntouched() && !restoreDraft()) startNewChat();
     flushOutbox();
     if (auth) watchSession();
 });
+
+// Every screen the user can open writes to the pane synchronously (resetToSetup plus
+// its bubble or grid, startCoachChat's spinner), and a topic grid sets activeSetup
+// before it fetches, so an empty pane with no setup means nobody has picked one yet.
+function paneUntouched() {
+    return !activeSetup && chatMessages.childElementCount === 0;
+}
 
 // Registered once the page has booted, so only a later sign-in fires them: a
 // session that expired mid-chat (whose queued turns were waiting for exactly
@@ -414,6 +429,7 @@ function setupEventListeners() {
     chatInput.addEventListener('input', closeMic);
     chatInput.addEventListener('input', autoResize);
     chatInput.addEventListener('input', saveDraftSoon);
+    chatInput.addEventListener('input', maybeAutoSummarise);
     chatInput.addEventListener('paste', handlePaste);
     document.getElementById('newChatButton').addEventListener('click', () => {
         startNewChat();
@@ -460,7 +476,8 @@ function setupEventListeners() {
     coachRestore.addEventListener('click', () => togglePanelCollapsed('coach'));
     micButton?.addEventListener('click', toggleListening);
     speakButton?.addEventListener('click', toggleAutoSpeak);
-    summaryButton?.addEventListener('click', confirmSummary);
+    summaryButton?.addEventListener('click', () => confirmSummary());
+    forgivingCheckbox?.addEventListener('change', () => setForgivingPref(voiceLanguage(), forgivingCheckbox.checked));
 }
 
 // ── 谈 voice (voice.js) ─────────────────────────────────────────
@@ -474,9 +491,41 @@ function isVoiceChat() {
     return !!currentConversationId && isConversationSlug(conversationCoach[currentConversationId]);
 }
 
-// The open 谈 chat's speech locale: its own language's, whichever line is in front.
+// The open 谈 chat's language, whichever line is in front.
+function voiceLanguage(id = currentConversationId) {
+    return languageForSlug(conversationCoach[id]) || lang();
+}
+
+// The open 谈 chat's speech locale.
 function voiceLocale() {
-    return (languageForSlug(conversationCoach[currentConversationId]) || lang()).locale;
+    return voiceLanguage().locale;
+}
+
+// 😌 Forgiving mode: a global per-language pref (like voice.js's autoSpeak), sent with every
+// 谈 turn and with the summary. Nothing saved → on for English, off for Spanish.
+// A choice made on this page wins over storage, so a refused write is still honoured here.
+const FORGIVING_DEFAULTS = { es: false, en: true };
+const forgivingKey = language => `coach.voice.forgiving.${language.noamLang}`;
+const forgivingThisPage = {};   // noamLang → boolean, set by the checkbox
+
+function forgivingPref(language) {
+    if (language.noamLang in forgivingThisPage) return forgivingThisPage[language.noamLang];
+    try {
+        const saved = localStorage.getItem(forgivingKey(language));
+        if (saved !== null) return saved === 'true';
+    } catch { /* storage refused: fall back to the default */ }
+    return !!FORGIVING_DEFAULTS[language.noamLang];
+}
+
+function setForgivingPref(language, on) {
+    forgivingThisPage[language.noamLang] = on;
+    try { localStorage.setItem(forgivingKey(language), String(on)); } catch { /* kept for this page only */ }
+}
+
+// Sent only while the 😌 checkbox can show (it follows the mic): without speech
+// recognition the user never sees the pref, so a stale stored one must not apply.
+function forgivingField(language) {
+    return voice?.supported ? { forgiving: forgivingPref(language) } : {};
 }
 
 function stopVoice() {
@@ -506,9 +555,12 @@ function syncVoiceControls() {
     }
     micButton.hidden = !(id && voice?.supported);
     speakButton.hidden = !(id && voice?.canSpeak);
+    if (forgivingToggle) forgivingToggle.hidden = micButton.hidden;
+    if (id && forgivingCheckbox) forgivingCheckbox.checked = forgivingPref(voiceLanguage());
     if (id) labelVoiceControls();
     speakButton.setAttribute('aria-pressed', String(!!voice?.prefs.autoSpeak));
     syncSummaryButton();
+    syncSessionTimer();
 }
 
 // The markup's labels are the first language's; a 谈 chat relabels them in its own.
@@ -521,6 +573,8 @@ function labelVoiceControls() {
     label(micButton, 'micLabel');
     label(speakButton, 'speakLabel');
     label(summaryButton, 'summaryLabel');
+    label(forgivingCheckbox, 'forgivingMode');
+    if (forgivingToggle) forgivingToggle.title = t('forgivingMode');
 }
 
 function speakLive(text) {
@@ -567,8 +621,69 @@ function toggleListening() {
             if (listening !== session) return;
             listening = null;
             micButton.classList.remove('connecting', 'listening');
+            maybeAutoSummarise();   // an expired session waited for the mic to close
         },
     });
+}
+
+// ── 谈 session timer (⏱) ───────────────────────────────────────
+// A gentle end to a spoken session: 15:00 from the first answered message in the open 谈 chat,
+// then the summary modal opens by itself once the input box is empty and the mic is closed. Cancel re-arms it for
+// 5:00, forever. In memory only — a reload or another chat drops it until the next send.
+// The deadline is wall-clock, so a throttled background tab or a pending reply can't stretch it.
+
+const SESSION_MS = 15 * 60_000;
+const SESSION_EXTENSION_MS = 5 * 60_000;
+let sessionTimer = null;   // { chatId, deadline, interval } while started
+
+function startSessionTimer(ms) {
+    const chatId = currentConversationId;
+    stopSessionTimer();
+    sessionTimer = { chatId, deadline: Date.now() + ms, interval: setInterval(tickSessionTimer, 1000) };
+    tickSessionTimer();
+}
+
+function stopSessionTimer() {
+    if (sessionTimer) clearInterval(sessionTimer.interval);
+    sessionTimer = null;
+    syncSessionTimer();
+}
+
+const sessionRemainingMs = () => Math.max(0, sessionTimer.deadline - Date.now());
+
+function tickSessionTimer() {
+    syncSessionTimer();
+    if (sessionRemainingMs() > 0) return;
+    // 00:00 stays on screen; from here only an emptied box or a rendered reply re-checks.
+    clearInterval(sessionTimer.interval);
+    maybeAutoSummarise();
+}
+
+// Shown exactly while the mic is and a session is running.
+function syncSessionTimer() {
+    if (!conversationTimer) return;
+    conversationTimer.hidden = !sessionTimer || !micButton || micButton.hidden;
+    if (!sessionTimer) return;
+    const seconds = Math.ceil(sessionRemainingMs() / 1000);
+    const pad = n => String(n).padStart(2, '0');
+    conversationTimer.textContent = `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
+}
+
+// The first answered send in a 谈 chat starts it (a failed one doesn't); a reload or a chat switch has already dropped it.
+function maybeStartSessionTimer() {
+    if (sessionTimer || !isVoiceChat() || micButton?.hidden !== false) return;
+    startSessionTimer(SESSION_MS);
+}
+
+let turnPending = false;
+
+function maybeAutoSummarise() {
+    if (!sessionTimer || sessionRemainingMs() > 0) return;
+    if (sessionTimer.chatId !== currentConversationId) return;
+    if (chatInput.value.trim() || turnPending || listening) return;
+    if (!summaryButton || summaryButton.hidden || summaryButton.disabled) return;
+    if (document.querySelector('.noam-modal-backdrop')) return;
+    confirmSummary(() => { if (sessionTimer) startSessionTimer(SESSION_EXTENSION_MS); });
 }
 
 // ── 谈 summary (📋✓) ────────────────────────────────────────────
@@ -601,6 +716,7 @@ function setConversationClosed(id, closed) {
     if (closed) closedConversations.add(id);
     else closedConversations.delete(id);
     if (closed && id === currentConversationId) {
+        stopSessionTimer();
         stopVoice();
         chatInput.value = '';
         autoResize();
@@ -660,7 +776,8 @@ function addSummaryMessage(summary) {
     return messageDiv;
 }
 
-function confirmSummary() {
+// `onCancel` only from the session timer, which re-arms itself when the modal is dismissed.
+function confirmSummary(onCancel) {
     const id = currentConversationId;
     if (!id || isClosedChat()) return;
     openConfirmModal({
@@ -669,6 +786,7 @@ function confirmSummary() {
         confirmLabel: t('summaryConfirmLabel'),
         busyLabel: t('summaryBusyLabel'),
         onConfirm: () => createSummary(id),
+        onCancel,
     });
 }
 
@@ -676,7 +794,7 @@ async function postSummary(id) {
     const response = await apiFetch(`/conversations/${id}/summary`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: currentModel, effort: currentEffort }),
+        body: JSON.stringify({ model: currentModel, effort: currentEffort, ...forgivingField(voiceLanguage(id)) }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error(data.message || t('summaryFailed')), { status: response.status });
@@ -2013,6 +2131,7 @@ async function sendMessage() {
     const isLanguageFirst = activeSetup === 'language';
     const userBubble = addMessage(message, 'user', attachmentsSnapshot);
     if (summaryButton) summaryButton.hidden = true;   // no summary of a chat mid-turn
+    turnPending = true;
 
     const loadingMessage = createLoadingMessage();
     chatMessages.appendChild(loadingMessage);
@@ -2031,6 +2150,7 @@ async function sendMessage() {
         // one's response instead of persisting the turn again.
         clientTurnId: newId(),
         ...(isLanguageFirst && { coachType: lang().slug, topic: selectedTopic }),
+        ...(isVoiceChat() && forgivingField(voiceLanguage())),
     };
     const payload = JSON.stringify(body);
 
@@ -2100,6 +2220,7 @@ async function sendMessage() {
             speakLive(data.answer);
             activateQuiz();
             syncSummaryButton();
+            maybeStartSessionTimer();   // only an answered turn starts the ⏱
             // A 谈 chat's caption changes once the server captures its topic, and
             // only the server knows which turn did — so every turn refreshes it.
             if (isNew || isVoiceChat()) loadConversations();
@@ -2147,8 +2268,10 @@ async function sendMessage() {
         chatInput.disabled  = false;
         sendButton.disabled = false;
         attachButton.disabled = false;
+        turnPending = false;
         syncSummaryButton();
         chatInput.focus();
+        maybeAutoSummarise();
     }
 }
 
@@ -3052,5 +3175,6 @@ async function openConversation(conversationId, opts) {
 // follow the open chat from the same place.
 function highlightActiveConversation() {
     setActive('.conversation-item', 'id', currentConversationId || readOnlyView?.conversationId);
+    if (sessionTimer?.chatId !== currentConversationId) stopSessionTimer();
     syncVoiceControls();
 }

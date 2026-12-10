@@ -14,6 +14,8 @@ import com.coach.model.ModelKey;
  * the opening instruction itself. {@code clientTurnId} is optional: when present it
  * identifies this turn across the offline outbox's replays, so a turn the server
  * already took is recognised instead of taken twice (see {@code TurnReplayGuard}).
+ * {@code forgiving} (null → false) switches a 谈 turn's tutor to 😌 forgiving mode; every other
+ * coach ignores it.
  */
 public record ChatRequest(
         String message,
@@ -22,5 +24,6 @@ public record ChatRequest(
         String conversationId,
         CoachType coachType,
         String topic,
-        String clientTurnId
+        String clientTurnId,
+        Boolean forgiving
 ) { }

@@ -232,8 +232,9 @@ public class ChatController {
         boolean conversationChat = profile != null && meta.get().coachType() == profile.conversationType();
         boolean verdicts = languageChat && noamGateway.isAvailable(caller, profile);
         if (languageChat && verdicts == false) log.info("noam unavailable; 語 verdicts off for this turn");
+        boolean forgiving = Boolean.TRUE.equals(request.forgiving());
         String system = meta.map(m -> language.isPresent()
-                ? language.get().systemPrompt(m, verdicts)
+                ? language.get().systemPrompt(m, verdicts, forgiving)
                 : coachService.systemPrompt(m)).orElse(null);
 
         folder.appendMessage(conversationId, "user", message, model.value(), effort, uploaded);

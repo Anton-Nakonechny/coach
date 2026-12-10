@@ -39,11 +39,21 @@ public class McpServerConfig {
         return registration;
     }
 
-    /** Eager bean: wires the prompt handlers into the transport before it serves traffic. */
+    /**
+     * Eager bean: wires the prompt handlers into the transport before it serves traffic.
+     *
+     * <p>{@code immediateExecution}: run the (blocking) handlers on the servlet thread,
+     * which the transport parks in {@code block()} for the whole request anyway, instead
+     * of offloading them to {@code boundedElastic}. Offloaded, a reply ready almost
+     * instantly — a JSON-RPC error — was sometimes written from the worker while Tomcat
+     * was still setting up the async request; the write failed ("Client disconnected")
+     * and the client read an empty response ("Unexpected end of file from server").
+     */
     @Bean(destroyMethod = "closeGracefully")
     McpSyncServer mcpServer(HttpServletStreamableServerTransportProvider transport,
                             ClaudeQuizPrompt quiz, CoachTopicsPrompt topics) {
         return McpServer.sync(transport)
+                .immediateExecution(true)
                 .serverInfo("coach", "0.1.0")
                 .capabilities(McpSchema.ServerCapabilities.builder().prompts(false).completions().build())
                 .prompts(quiz.promptSpecification(), topics.promptSpecification())

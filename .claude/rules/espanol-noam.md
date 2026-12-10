@@ -30,7 +30,7 @@ modes through Español, and English behaves identically unless noted.
   Changing a profile's markers breaks parsing of its already-persisted 谈 history.
 - **`LanguageCoach`** — interface, abstract `profile()` plus default `start` (topic validation),
   `startConversation`, `topics` (`<prefix><level>.txt` files → `TopicSection`s), `openingPrompt`,
-  `systemPrompt(meta, verdicts)`, `conversationTranscript`, `matches` (normalised target or any
+  `systemPrompt(meta, verdicts, forgiving)`, `conversationTranscript`, `matches` (normalised target or any
   variant). `SpanishCoach` / `EnglishCoach` are `@Component`s that only return their profile.
   **`LanguageCoaches`** is the registry (`forType`, `forKey`, `forStudyLang`, `all`).
 - **Parsers take `Markers`**: `VerdictParser`, `ConversationReplyParser`, `ConversationSummaryParser`.
@@ -194,10 +194,11 @@ A fourth glyph in the same `#spanishModeToggle`, but **its own coach type**,
 an English twin can be added later as a second type + persona. Clicking 谈 POSTs
 `/api/chat {coachType:'spanish-conversation', message:''}` right away (no topic screen;
 a message, topic or files → 400). Only that explicit click starts one (a second tap while it is
-in flight is ignored); the Español radio, even when left on 谈, falls back to the 語 setup screen. `startSpanishConversation()` stores
+in flight is ignored); the Español radio, even when left on 谈, falls back to the 語 setup screen. `LanguageCoach.startConversation()` stores
 `CoachMeta(SPANISH_CONVERSATION, null, null)`, and the first user turn is
-`SPANISH_CONVERSATION_OPENING_INSTRUCTION` ("Empieza la conversación."). Every turn's system
-prompt is `SPANISH_CONVERSATION_PERSONA` alone (never `SPANISH_VERDICT_INSTRUCTION`). The persona
+`prompts().conversationOpening()` ("Empieza la conversación."). Every turn's system
+prompt is `prompts().conversationPersona()` (`SpanishPrompts.CONVERSATION_PERSONA`) — never the
+verdict instruction — plus the forgiving clause below when the turn asks for it. The persona
 is a native speaker from Spain having a *spoken* chat: 1–3 short sentences, one question at most,
 follow the user's thread with curiosity, then bridge to a new topic when it runs dry (work-related
 about half the time), never repeat a topic, never correct out loud.
@@ -213,7 +214,7 @@ the resent history; `ChatController` and `ConversationHistory.load` derive `answ
 spoken text and `corrections` (`[]` for this coach, `null` for every other) at read time.
 
 Topic capture: after the assistant turn is persisted, once the chat has ≥
-`CoachService.CONVERSATION_TOPIC_AFTER_ROUNDS` (3) user replies besides the opening and
+`LanguageCoach.CONVERSATION_TOPIC_AFTER_ROUNDS` (3) user replies besides the opening and
 `meta.topic()` is still null, the parsed topic is saved into `CoachMeta.topic` **once** and never
 overwritten (a missing `===TEMA===` line just retries next turn). `CoachMeta.preview()` is
 `🇪🇸 Conversación` until then and `🇪🇸 🎤 <topic>` after. The client reloads the sidebar after
@@ -232,11 +233,31 @@ and `sendMessage` success), never history, draft restore or outbox replay. Each 
 a ▶ replay button, and corrections render as a `.corrections-card` that is never spoken. The voice
 controls show only while a `spanish-conversation` chat is open. No noam call is ever made for 谈.
 
+**😌 Forgiving mode.** An optional `forgiving` Boolean on `ChatRequest` (null → false, ignored by
+every other coach) makes `LanguageCoach.systemPrompt` append `prompts().conversationForgiving()` to
+the 谈 persona for that turn only — the prompt is rebuilt every turn, so toggling mid-chat takes
+effect from the next one. The clause (Spanish text in Spanish, English in English) overrides the
+"≤ 3 lines" rule: correct only meaning-breaking errors, ignore minor slips (articles, plural -s,
+"feedbacks", small preposition/tense slips), no "more natural" suggestions, **at most 1** correction
+line, never correct likely speech-recognition garbling ("cloth code"), and when unsure don't
+correct. Marker format is unchanged, so `ConversationReplyParser` is untouched. Off, the prompt is
+byte-identical to the plain persona. The summary POST's `forgiving` likewise appends
+`conversationSummaryForgiving()` (≤ 10 most important meaning-breaking corrections, garbling skipped;
+`expression — meaning` lines stay uncapped); an existing summary is still returned as is. Client:
+a 😌 checkbox beside 🎤/🔊 (visible exactly when the mic is), a per-language localStorage pref
+`coach.voice.forgiving.<es|en>` (default es off, en on; an in-memory copy wins when storage
+refuses), sent with every 谈 turn and with the summary POST — but only while the mic is supported,
+so a hidden checkbox never applies a stale pref. Alongside it, an in-memory 15:00 session countdown
+right of Send starts once the first real user message is answered (a failed send doesn't start it);
+at 00:00 with an empty input, no reply pending and the mic closed it opens the summary confirm
+modal, and Cancel re-arms it for 5:00.
+
 **Summary (📋✓ button).** After the confirm modal, `POST /api/conversations/{id}/summary`
-(`web/ConversationSummaryController`, body `{model?, effort?}`) makes one extra LLM call: the whole
-chat is rendered by `CoachService.conversationTranscript` (`Estudiante:`/`Tutor:` lines, the synthetic
+(`web/ConversationSummaryController`, body `{model?, effort?, forgiving?}`) makes one extra LLM call: the whole
+chat is rendered by `LanguageCoach.conversationTranscript` (`Estudiante:`/`Tutor:` lines, the synthetic
 opening skipped, `===CORRECCIONES===` blocks kept) and sent as a **single user message** with
-`SPANISH_CONVERSATION_SUMMARY_SYSTEM`, so the call is decoupled from the tutor persona.
+`prompts().conversationSummary()` (`SpanishPrompts.CONVERSATION_SUMMARY`), so the call is decoupled
+from the tutor persona; `forgiving: true` appends `conversationSummaryForgiving()`.
 `ConversationSummaryParser` turns the lines into `SummaryItem(original, phrase, note)`:
 `original → phrase` is a correction, `phrase — note` a taught expression (the prompt asks for 2–3
 topic phrases when there is nothing else). The result is stored in the sidecar `<id>.summary.jsonl`

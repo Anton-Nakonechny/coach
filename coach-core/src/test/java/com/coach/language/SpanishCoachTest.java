@@ -51,7 +51,7 @@ class SpanishCoachTest {
     void systemPrompt_topicAndVerdicts_personaTopicClauseThenVerdictInstruction() {
         var prompts = LanguageProfile.SPANISH.prompts();
 
-        var system = coach.systemPrompt(new CoachMeta(CoachType.SPANISH, null, "Ser y estar"), true);
+        var system = coach.systemPrompt(new CoachMeta(CoachType.SPANISH, null, "Ser y estar"), true, false);
 
         assertThat(system).isEqualTo(prompts.persona() + "\n\nTema de práctica: Ser y estar\n\n"
                 + prompts.verdictInstruction());
@@ -59,9 +59,32 @@ class SpanishCoachTest {
 
     @Test
     void systemPrompt_conversation_conversationPersonaOnly() {
-        var system = coach.systemPrompt(coach.startConversation(), true);
+        var system = coach.systemPrompt(coach.startConversation(), true, false);
 
         assertThat(system).isEqualTo(LanguageProfile.SPANISH.prompts().conversationPersona());
+    }
+
+    @Test
+    void systemPrompt_conversationForgivingTrue_appendsForgivingClause() {
+        var prompts = LanguageProfile.SPANISH.prompts();
+
+        var system = coach.systemPrompt(coach.startConversation(), false, true);
+
+        assertThat(system).isEqualTo(prompts.conversationPersona() + "\n\n" + prompts.conversationForgiving());
+    }
+
+    @Test
+    void systemPrompt_conversationForgivingFalse_equalsPersonaExactly() {
+        var system = coach.systemPrompt(coach.startConversation(), false, false);
+
+        assertThat(system).isEqualTo(LanguageProfile.SPANISH.prompts().conversationPersona());
+    }
+
+    @Test
+    void systemPrompt_languageChatForgivingTrue_ignoresForgiving() {
+        var system = coach.systemPrompt(new CoachMeta(CoachType.SPANISH, null, null), false, true);
+
+        assertThat(system).isEqualTo(LanguageProfile.SPANISH.prompts().persona());
     }
 
     @Test
