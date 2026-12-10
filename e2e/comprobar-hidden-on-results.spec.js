@@ -35,8 +35,9 @@ test('Comprobar button is hidden after checking answers in 字 mode', async ({ p
     // Switch to Spanish 字 (words) mode by clicking the 字 button
     await page.click('.language-mode-toggle[data-language="spanish"] .mode-btn[data-mode="words"]');
 
-    // Wait for the 字 setup message
-    await expect(page.locator('.message.assistant').first()).toBeVisible();
+    // Wait for the 字 setup message itself: any assistant bubble would also match the
+    // cold-start "New chat" welcome and let the test type into the wrong screen.
+    await expect(page.locator('.message.assistant', { hasText: /Escribe o pega palabras/ })).toBeVisible();
 
     // Type words and submit to trigger the word quiz
     await page.fill('#chatInput', 'gato, perro');

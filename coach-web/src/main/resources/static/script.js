@@ -375,10 +375,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadOwnerFilter();
     await loadConversations();
     // A restored draft owns the screen; only a cold start gets the welcome message.
-    if (!restoreDraft()) startNewChat();
+    // Neither may overwrite a screen the user already picked during the loads above
+    // (the listeners are live from setupEventListeners on, so a glyph or coach click
+    // can land mid-boot on a slow connection).
+    if (paneUntouched() && !restoreDraft()) startNewChat();
     flushOutbox();
     if (auth) watchSession();
 });
+
+// Every screen the user can open writes to the pane synchronously (resetToSetup plus
+// its bubble or grid, startCoachChat's spinner), and a topic grid sets activeSetup
+// before it fetches, so an empty pane with no setup means nobody has picked one yet.
+function paneUntouched() {
+    return !activeSetup && chatMessages.childElementCount === 0;
+}
 
 // Registered once the page has booted, so only a later sign-in fires them: a
 // session that expired mid-chat (whose queued turns were waiting for exactly
