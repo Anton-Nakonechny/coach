@@ -16,7 +16,7 @@ languages), and Firefox has none, so the mic button stays hidden. Text → speec
 `speechSynthesis` with on-device OS voices (`es-ES`). The mic needs a **secure context**
 (HTTPS or `localhost`), so on the LAN `http://anakon.local:9999` it's hidden. HTTPS is
 `https://anakon.local:9443`, served by Caddy on the server Mac (`brew services start caddy`,
-config `/opt/homebrew/etc/Caddyfile`: `anakon.local:9443 { tls <cert> <key>; handle_path /noam/*
+config `/opt/homebrew/etc/Caddyfile`: `anakon.local:9443, localhost:9443 { tls <cert> <key>; handle_path /noam/*
 { reverse_proxy localhost:8080 }; reverse_proxy localhost:9999 }`). Spring stays plain HTTP on
 9999, so both URLs work side by side — one port can't carry both protocols, hence 9443. The cert
 is minted by **mkcert** (`mkcert -cert-file ~/.caddy-certs/anakon.pem -key-file
