@@ -23,7 +23,7 @@ is minted by **mkcert** (`mkcert -cert-file ~/.caddy-certs/anakon.pem -key-file
 ~/.caddy-certs/anakon-key.pem anakon.local localhost 127.0.0.1 ::1`), the same CA `~/agentic/mumu`
 uses, so devices already trusted for mumu need nothing; otherwise install
 `"$(mkcert -CAROOT)/rootCA.pem"` once per device. Proxying noam under the same origin avoids
-mixed content; point the local `coach.noam.base-url` at `https://anakon.local:9443/noam/api/v1`
+mixed content — and the `/noam` block strips `Origin` when it is the proxy's own (`@selfOrigin header_regexp Origin ^https://(anakon\.local|localhost):9443$` + `request_header @selfOrigin -Origin`), because Chrome adds `Origin` to same-origin POSTs and noam's CORS filter (only the :9999 origins) would 403 file uploads; point the local `coach.noam.base-url` at `https://anakon.local:9443/noam/api/v1`
 (the http page can fetch it too). The JVM doesn't trust the mkcert CA, so if `NoamGateway` writes
 fail with `PKIX path building failed`, import it (`keytool -importcert -cacerts -alias mkcert
 -file "$(mkcert -CAROOT)/rootCA.pem"`). The http and https URLs are different origins: sign-in,
