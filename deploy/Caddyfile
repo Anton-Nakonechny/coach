@@ -1,0 +1,13 @@
+# HTTPS front door for coach-web on the LAN (mic needs a secure context).
+# Plain http://anakon.local:9999 keeps hitting Spring Boot directly.
+# Certs minted by mkcert (same CA mumu uses): ~/.caddy-certs
+anakon.local:9443, localhost:9443 {
+	tls /Users/nakon/.caddy-certs/anakon.pem /Users/nakon/.caddy-certs/anakon-key.pem
+	handle_path /noam/* {
+		# Chrome adds Origin to same-origin POSTs; noam's CORS filter only allows :9999 origins.
+		@selfOrigin header_regexp Origin ^https://(anakon\.local|localhost):9443$
+		request_header @selfOrigin -Origin
+		reverse_proxy localhost:8080
+	}
+	reverse_proxy localhost:9999
+}
